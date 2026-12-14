@@ -89,4 +89,12 @@ public class ForwardWithTunnelDto {
     private Integer inx;
 
     private String interfaceName;
+
+    private Integer forwardType;
+
+    private String inProtocol;
+
+    private String inUser;
+
+    private String inPass;
 }

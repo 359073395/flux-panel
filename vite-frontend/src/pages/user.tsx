@@ -189,8 +189,8 @@ export default function UserPage() {
       });
       
       if (response.code === 0) {
-        const data = response.data || {};
-        setUsers(data || []);
+        const data = Array.isArray(response.data) ? response.data : [];
+        setUsers(data);
       } else {
         toast.error(response.msg || '获取用户列表失败');
       }

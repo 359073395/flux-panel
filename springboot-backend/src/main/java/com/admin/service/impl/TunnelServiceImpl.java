@@ -194,7 +194,6 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         this.updateById(existingTunnel);
         int err = 0;
         if (up != 0){
-            System.out.println("123123");
             List<Forward> tunnel = forwardService.list(new QueryWrapper<Forward>().eq("tunnel_id", tunnelUpdateDto.getId()));
             if (!tunnel.isEmpty()) {
                 for (Forward forward : tunnel) {
@@ -207,6 +206,10 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
                     forwardUpdateDto.setStrategy(forward.getStrategy());
                     forwardUpdateDto.setInPort(forward.getInPort());
                     forwardUpdateDto.setInterfaceName(forward.getInterfaceName());
+                    forwardUpdateDto.setForwardType(forward.getForwardType());
+                    forwardUpdateDto.setInProtocol(forward.getInProtocol());
+                    forwardUpdateDto.setInUser(forward.getInUser());
+                    forwardUpdateDto.setInPass(forward.getInPass());
                     R r = forwardService.updateForward(forwardUpdateDto);
                     if (r.getCode() != 0){
                         err++;

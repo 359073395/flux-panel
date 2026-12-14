@@ -37,4 +37,12 @@ public class ForwardUpdateDto {
 
     @TableField(updateStrategy = FieldStrategy.IGNORED)
     private String interfaceName;
+
+    private Integer forwardType;
+
+    private String inProtocol;
+
+    private String inUser;
+
+    private String inPass;
 } 

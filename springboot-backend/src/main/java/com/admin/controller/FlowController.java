@@ -148,6 +148,9 @@ public class FlowController extends BaseController {
 
         // 3. 解析为FlowDto列表
         FlowDto flowDataList = JSONObject.parseObject(decryptedData, FlowDto.class);
+        if (flowDataList == null || flowDataList.getN() == null) {
+            return SUCCESS_RESPONSE;
+        }
         if (Objects.equals(flowDataList.getN(), "web_api")) {
             return SUCCESS_RESPONSE;
         }
@@ -214,6 +217,9 @@ public class FlowController extends BaseController {
      */
     private String processFlowData(FlowDto flowDataList) {
         String[] serviceIds = parseServiceName(flowDataList.getN());
+        if (serviceIds.length < 3) {
+            return SUCCESS_RESPONSE;
+        }
         String forwardId = serviceIds[0];
         String userId = serviceIds[1];
         String userTunnelId = serviceIds[2];
@@ -299,13 +305,21 @@ public class FlowController extends BaseController {
         pauseService(forwardList, name);
     }
 
-    public void pauseService(List<Forward> forwardList, String name) {
+    public void pauseService(List<Forward> forwardList, String fallbackName) {
         for (Forward forward : forwardList) {
             Tunnel tunnel = tunnelService.getById(forward.getTunnelId());
-            if (tunnel != null){
-                GostUtil.PauseService(tunnel.getInNodeId(), name);
-                if (tunnel.getType() == 2){
-                    GostUtil.PauseRemoteService(tunnel.getOutNodeId(), name);
+            if (tunnel != null) {
+                UserTunnel userTunnel = userTunnelService.getOne(
+                        new QueryWrapper<UserTunnel>()
+                                .eq("user_id", forward.getUserId())
+                                .eq("tunnel_id", forward.getTunnelId())
+                );
+                String actualUserTunnelId = userTunnel != null ? String.valueOf(userTunnel.getId()) : DEFAULT_USER_TUNNEL_ID;
+                String actualServiceName = buildServiceName(String.valueOf(forward.getId()), String.valueOf(forward.getUserId()), actualUserTunnelId);
+                boolean proxyMode = GostUtil.isProxyMode(forward);
+                GostUtil.PauseService(tunnel.getInNodeId(), actualServiceName, proxyMode);
+                if (tunnel.getType() == 2) {
+                    GostUtil.PauseRemoteService(tunnel.getOutNodeId(), actualServiceName);
                 }
             }
             forward.setStatus(0);

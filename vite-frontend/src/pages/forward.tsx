@@ -45,6 +45,17 @@ import {
   updateForwardOrder
 } from "@/api";
 import { JwtUtil } from "@/utils/jwt";
+import { copyTextToClipboard } from "@/utils/clipboard";
+import {
+  buildEntryProxyUrl,
+  formatHostPort,
+  formatProxyDisplay,
+  getInProtocolLabel,
+  isValidPlainEndpoint,
+  parseProxyLine,
+  serializeProxyEntry,
+  toEditableProxyLine,
+} from "@/utils/proxy";
 
 interface Forward {
   id: number;
@@ -56,6 +67,10 @@ interface Forward {
   remoteAddr: string;
   interfaceName?: string;
   strategy: string;
+  forwardType?: number;
+  inProtocol?: string;
+  inUser?: string;
+  inPass?: string;
   status: number;
   inFlow: number;
   outFlow: number;
@@ -82,6 +97,10 @@ interface ForwardForm {
   remoteAddr: string;
   interfaceName?: string;
   strategy: string;
+  forwardType: number;
+  inProtocol: 'auto' | 'socks5' | 'http';
+  inUser: string;
+  inPass: string;
 }
 
 interface AddressItem {
@@ -191,8 +210,20 @@ export default function ForwardPage() {
     inPort: null,
     remoteAddr: '',
     interfaceName: '',
-    strategy: 'fifo'
+    strategy: 'fifo',
+    forwardType: 0,
+    inProtocol: 'auto',
+    inUser: '',
+    inPass: ''
   });
+
+  // 住宅IP快捷填写辅助状态
+  const [quickProxyProto, setQuickProxyProto] = useState<'socks5' | 'http'>('socks5');
+  const [quickProxyEndpoint, setQuickProxyEndpoint] = useState('');
+  const [quickProxyUser, setQuickProxyUser] = useState('');
+  const [quickProxyPass, setQuickProxyPass] = useState('');
+  const [importProxyMode, setImportProxyMode] = useState<'auto' | 'proxy'>('auto');
+  const [importDefaultProto, setImportDefaultProto] = useState<'socks5' | 'http'>('socks5');
   
   // 表单验证错误
   const [errors, setErrors] = useState<{[key: string]: string}>({});
@@ -389,6 +420,83 @@ export default function ForwardPage() {
     return result;
   };
 
+  const resolveProxyLines = (): string[] => {
+    const existingLines = form.remoteAddr
+      .split('\n')
+      .map(addr => addr.trim())
+      .filter(addr => addr);
+
+    if (existingLines.length === 0 && quickProxyEndpoint.trim()) {
+      const built = buildQuickProxyLine();
+      if (built) return [built];
+    }
+    return existingLines;
+  };
+
+  const buildQuickProxyLine = (): string | null => {
+    const rawEndpoint = quickProxyEndpoint.trim();
+    if (!rawEndpoint) return null;
+
+    // If user pasted a full proxy string into endpoint box, parse directly
+    const parsedDirect = parseProxyLine(rawEndpoint, quickProxyProto);
+    if (parsedDirect && (rawEndpoint.includes('://') || rawEndpoint.includes('@') || rawEndpoint.split(':').length >= 3)) {
+      return serializeProxyEntry(parsedDirect, false);
+    }
+
+    const parsedEndpoint = parseProxyLine(`${quickProxyProto}://${rawEndpoint}`, quickProxyProto);
+    if (!parsedEndpoint) return null;
+
+    return serializeProxyEntry({
+      protocol: quickProxyProto,
+      host: parsedEndpoint.host,
+      port: parsedEndpoint.port,
+      username: quickProxyUser.trim(),
+      password: quickProxyPass,
+    }, false);
+  };
+
+  const handleApplyQuickProxy = (append: boolean) => {
+    const line = buildQuickProxyLine();
+    if (!line) {
+      toast.error('请先填写正确的住宅IP和端口，例如 1.2.3.4:1080');
+      return;
+    }
+    setForm(prev => {
+      const current = prev.remoteAddr.trim();
+      const nextRemote = append && current ? `${current}\n${line}` : line;
+      return { ...prev, remoteAddr: nextRemote };
+    });
+    if (append) {
+      setQuickProxyEndpoint('');
+      setQuickProxyUser('');
+      setQuickProxyPass('');
+    }
+    if (errors.remoteAddr) {
+      setErrors(prev => {
+        const copy = { ...prev };
+        delete copy.remoteAddr;
+        return copy;
+      });
+    }
+    toast.success(append ? '已追加到上游代理列表' : '已填入上游代理地址');
+  };
+
+  const handleGenerateEntryAuth = () => {
+    const randStr = (len: number) => {
+      const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';
+      let out = '';
+      for (let i = 0; i < len; i++) {
+        out += chars[Math.floor(Math.random() * chars.length)];
+      }
+      return out;
+    };
+    setForm(prev => ({
+      ...prev,
+      inUser: prev.inUser.trim() || `u_${randStr(6)}`,
+      inPass: randStr(12),
+    }));
+  };
+
   // 表单验证
   const validateForm = (): boolean => {
     const newErrors: {[key: string]: string} = {};
@@ -403,18 +511,22 @@ export default function ForwardPage() {
       newErrors.tunnelId = '请选择关联隧道';
     }
     
-    if (!form.remoteAddr.trim()) {
-      newErrors.remoteAddr = '请输入远程地址';
-    } else {
-      // 验证地址格式
-      const addresses = form.remoteAddr.split('\n').map(addr => addr.trim()).filter(addr => addr);
-      const ipv4Pattern = /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?):\d+$/;
-      const ipv6FullPattern = /^\[((([0-9a-fA-F]{1,4}:){7}([0-9a-fA-F]{1,4}|:))|(([0-9a-fA-F]{1,4}:){6}(:[0-9a-fA-F]{1,4}|((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9a-fA-F]{1,4}:){5}(((:[0-9a-fA-F]{1,4}){1,2})|:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9a-fA-F]{1,4}:){4}(((:[0-9a-fA-F]{1,4}){1,3})|((:[0-9a-fA-F]{1,4})?:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9a-fA-F]{1,4}:){3}(((:[0-9a-fA-F]{1,4}){1,4})|((:[0-9a-fA-F]{1,4}){0,2}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9a-fA-F]{1,4}:){2}(((:[0-9a-fA-F]{1,4}){1,5})|((:[0-9a-fA-F]{1,4}){0,3}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9a-fA-F]{1,4}:){1}(((:[0-9a-fA-F]{1,4}){1,6})|((:[0-9a-fA-F]{1,4}){0,4}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(:(((:[0-9a-fA-F]{1,4}){1,7})|((:[0-9a-fA-F]{1,4}){0,5}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:)))\]:\d+$/;
-      const domainPattern = /^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*:\d+$/;
-      
+    const addresses = form.forwardType === 1
+      ? resolveProxyLines()
+      : form.remoteAddr.split('\n').map(addr => addr.trim()).filter(addr => addr);
+
+    if (addresses.length === 0) {
+      newErrors.remoteAddr = form.forwardType === 1 ? '请输入上游住宅代理地址' : '请输入远程地址';
+    } else if (form.forwardType === 1) {
       for (let i = 0; i < addresses.length; i++) {
-        const addr = addresses[i];
-        if (!ipv4Pattern.test(addr) && !ipv6FullPattern.test(addr) && !domainPattern.test(addr)) {
+        if (!parseProxyLine(addresses[i], quickProxyProto)) {
+          newErrors.remoteAddr = `第${i + 1}行代理格式错误，支持 socks5://账号:密码@IP:端口 或 IP:端口:账号:密码`;
+          break;
+        }
+      }
+    } else {
+      for (let i = 0; i < addresses.length; i++) {
+        if (!isValidPlainEndpoint(addresses[i])) {
           newErrors.remoteAddr = `第${i + 1}行地址格式错误`;
           break;
         }
@@ -444,8 +556,16 @@ export default function ForwardPage() {
       inPort: null,
       remoteAddr: '',
       interfaceName: '',
-      strategy: 'fifo'
+      strategy: 'fifo',
+      forwardType: 0,
+      inProtocol: 'auto',
+      inUser: '',
+      inPass: ''
     });
+    setQuickProxyProto('socks5');
+    setQuickProxyEndpoint('');
+    setQuickProxyUser('');
+    setQuickProxyPass('');
     setSelectedTunnel(null);
     setErrors({});
     setModalOpen(true);
@@ -454,16 +574,40 @@ export default function ForwardPage() {
   // 编辑转发
   const handleEdit = (forward: Forward) => {
     setIsEdit(true);
+    const isProxy = forward.forwardType === 1;
+    const rawEntries = forward.remoteAddr.split(',').map(s => s.trim()).filter(Boolean);
+    const editableLines = isProxy ? rawEntries.map(toEditableProxyLine) : rawEntries;
+
     setForm({
       id: forward.id,
       userId: forward.userId,
       name: forward.name,
       tunnelId: forward.tunnelId,
       inPort: forward.inPort,
-      remoteAddr: forward.remoteAddr.split(',').join('\n'),
+      remoteAddr: editableLines.join('\n'),
       interfaceName: forward.interfaceName || '',
-      strategy: forward.strategy || 'fifo'
+      strategy: forward.strategy || 'fifo',
+      forwardType: isProxy ? 1 : 0,
+      inProtocol: (forward.inProtocol === 'socks5' || forward.inProtocol === 'http') ? forward.inProtocol : 'auto',
+      inUser: forward.inUser || '',
+      inPass: forward.inPass || ''
     });
+
+    if (isProxy && rawEntries.length === 1) {
+      const parsed = parseProxyLine(rawEntries[0]);
+      if (parsed) {
+        setQuickProxyProto(parsed.protocol);
+        setQuickProxyEndpoint(formatHostPort(parsed.host, parsed.port));
+        setQuickProxyUser(parsed.username);
+        setQuickProxyPass(parsed.password);
+      }
+    } else {
+      setQuickProxyProto('socks5');
+      setQuickProxyEndpoint('');
+      setQuickProxyUser('');
+      setQuickProxyPass('');
+    }
+
     const tunnel = tunnels.find(t => t.id === forward.tunnelId);
     setSelectedTunnel(tunnel || null);
     setErrors({});
@@ -522,13 +666,18 @@ export default function ForwardPage() {
     
     setSubmitLoading(true);
     try {
-      const processedRemoteAddr = form.remoteAddr
-        .split('\n')
-        .map(addr => addr.trim())
-        .filter(addr => addr)
-        .join(',');
+      const rawLines = form.forwardType === 1
+        ? resolveProxyLines()
+        : form.remoteAddr.split('\n').map(addr => addr.trim()).filter(addr => addr);
 
-      const addressCount = processedRemoteAddr.split(',').length;
+      const processedRemoteAddr = form.forwardType === 1
+        ? rawLines.map(line => {
+            const parsed = parseProxyLine(line, quickProxyProto);
+            return parsed ? serializeProxyEntry(parsed, true) : line;
+          }).join(',')
+        : rawLines.join(',');
+
+      const addressCount = rawLines.length;
       
       let res;
       if (isEdit) {
@@ -541,7 +690,11 @@ export default function ForwardPage() {
           inPort: form.inPort,
           remoteAddr: processedRemoteAddr,
           interfaceName: form.interfaceName,
-          strategy: addressCount > 1 ? form.strategy : 'fifo'
+          strategy: addressCount > 1 ? form.strategy : 'fifo',
+          forwardType: form.forwardType,
+          inProtocol: form.inProtocol,
+          inUser: form.inUser.trim(),
+          inPass: form.inPass
         };
         res = await updateForward(updateData);
       } else {
@@ -552,7 +705,11 @@ export default function ForwardPage() {
           inPort: form.inPort,
           remoteAddr: processedRemoteAddr,
           interfaceName: form.interfaceName,
-          strategy: addressCount > 1 ? form.strategy : 'fifo'
+          strategy: addressCount > 1 ? form.strategy : 'fifo',
+          forwardType: form.forwardType,
+          inProtocol: form.inProtocol,
+          inUser: form.inUser.trim(),
+          inPass: form.inPass
         };
         res = await createForward(createData);
       }
@@ -693,52 +850,38 @@ export default function ForwardPage() {
   };
 
   // 格式化入口地址
-  const formatInAddress = (ipString: string, port: number): string => {
+  const formatInAddress = (ipString: string, port: number, forward?: Forward): string => {
     if (!ipString || !port) return '';
     
     const ips = ipString.split(',').map(ip => ip.trim()).filter(ip => ip);
     if (ips.length === 0) return '';
+
+    if (forward?.forwardType === 1) {
+      const firstUrl = buildEntryProxyUrl(ips[0], port, forward.inProtocol, forward.inUser, forward.inPass);
+      return ips.length === 1 ? firstUrl : `${firstUrl} (+${ips.length - 1})`;
+    }
     
     if (ips.length === 1) {
-      const ip = ips[0];
-      if (ip.includes(':') && !ip.startsWith('[')) {
-        return `[${ip}]:${port}`;
-      } else {
-        return `${ip}:${port}`;
-      }
+      return formatHostPort(ips[0], port);
     }
     
-    const firstIp = ips[0];
-    let formattedFirstIp;
-    if (firstIp.includes(':') && !firstIp.startsWith('[')) {
-      formattedFirstIp = `[${firstIp}]`;
-    } else {
-      formattedFirstIp = firstIp;
-    }
-    
-    return `${formattedFirstIp}:${port} (+${ips.length - 1})`;
+    return `${formatHostPort(ips[0], port)} (+${ips.length - 1})`;
   };
 
   // 格式化远程地址
-  const formatRemoteAddress = (addressString: string): string => {
+  const formatRemoteAddress = (addressString: string, forward?: Forward): string => {
     if (!addressString) return '';
     
     const addresses = addressString.split(',').map(addr => addr.trim()).filter(addr => addr);
     if (addresses.length === 0) return '';
-    if (addresses.length === 1) return addresses[0];
+    const first = forward?.forwardType === 1 ? formatProxyDisplay(addresses[0]) : addresses[0];
+    if (addresses.length === 1) return first;
     
-    return `${addresses[0]} (+${addresses.length - 1})`;
-  };
-
-  // 检查是否有多个地址
-  const hasMultipleAddresses = (addressString: string): boolean => {
-    if (!addressString) return false;
-    const addresses = addressString.split(',').map(addr => addr.trim()).filter(addr => addr);
-    return addresses.length > 1;
+    return `${first} (+${addresses.length - 1})`;
   };
 
   // 显示地址列表弹窗
-  const showAddressModal = (addressString: string, port: number | null, title: string) => {
+  const showAddressModal = (addressString: string, port: number | null, title: string, forward?: Forward) => {
     if (!addressString) return;
     
     let addresses: string[];
@@ -746,21 +889,21 @@ export default function ForwardPage() {
       // 入口地址处理
       const ips = addressString.split(',').map(ip => ip.trim()).filter(ip => ip);
       if (ips.length <= 1) {
-        copyToClipboard(formatInAddress(addressString, port), title);
+        copyToClipboard(formatInAddress(addressString, port, forward), title);
         return;
       }
       addresses = ips.map(ip => {
-        if (ip.includes(':') && !ip.startsWith('[')) {
-          return `[${ip}]:${port}`;
-        } else {
-          return `${ip}:${port}`;
+        if (forward?.forwardType === 1) {
+          return buildEntryProxyUrl(ip, port, forward.inProtocol, forward.inUser, forward.inPass);
         }
+        return formatHostPort(ip, port);
       });
     } else {
       // 远程地址处理
-      addresses = addressString.split(',').map(addr => addr.trim()).filter(addr => addr);
+      const rawAddresses = addressString.split(',').map(addr => addr.trim()).filter(addr => addr);
+      addresses = forward?.forwardType === 1 ? rawAddresses.map(toEditableProxyLine) : rawAddresses;
       if (addresses.length <= 1) {
-        copyToClipboard(addressString, title);
+        copyToClipboard(addresses[0] || addressString, title);
         return;
       }
     }
@@ -777,7 +920,7 @@ export default function ForwardPage() {
   // 复制到剪贴板
   const copyToClipboard = async (text: string, label: string = '内容') => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyTextToClipboard(text);
       toast.success(`已复制${label}`);
     } catch (error) {
       toast.error('复制失败');
@@ -846,8 +989,15 @@ export default function ForwardPage() {
         return;
       }
       
-      // 格式化导出数据：remoteAddr|name|inPort
+      // 格式化导出数据：普通为 remoteAddr|name|inPort；代理中转为 remoteAddr|name|inPort|proxy|inProtocol|inUser|inPass
       const exportLines = forwardsToExport.map(forward => {
+        if (forward.forwardType === 1) {
+          const decodedAddr = forward.remoteAddr
+            .split(',')
+            .map(s => toEditableProxyLine(s.trim()))
+            .join(',');
+          return `${decodedAddr}|${forward.name}|${forward.inPort}|proxy|${forward.inProtocol || 'auto'}|${forward.inUser || ''}|${forward.inPass || ''}`;
+        }
         return `${forward.remoteAddr}|${forward.name}|${forward.inPort}`;
       });
       
@@ -905,9 +1055,9 @@ export default function ForwardPage() {
           continue;
         }
 
-        const [remoteAddr, name, inPort] = parts;
+        const [rawRemoteAddr, name, inPort, modeTag, inProtoCol, inUserCol, inPassCol] = parts;
         
-        if (!remoteAddr.trim() || !name.trim()) {
+        if (!rawRemoteAddr.trim() || !name.trim()) {
           setImportResults(prev => [{
             line,
             success: false,
@@ -916,18 +1066,34 @@ export default function ForwardPage() {
           continue;
         }
 
-        // 验证远程地址格式 - 支持单个地址或多个地址用逗号分隔
-        const addresses = remoteAddr.trim().split(',');
-        const addressPattern = /^[^:]+:\d+$/;
-        const isValidFormat = addresses.every(addr => addressPattern.test(addr.trim()));
-        
-        if (!isValidFormat) {
-          setImportResults(prev => [{
-            line,
-            success: false,
-            message: '目标地址格式错误，应为 地址:端口 格式，多个地址用逗号分隔'
-          }, ...prev]);
-          continue;
+        const addresses = rawRemoteAddr.trim().split(',').map(a => a.trim()).filter(Boolean);
+        const looksLikeProxy =
+          importProxyMode === 'proxy' ||
+          (modeTag && modeTag.trim().toLowerCase() === 'proxy') ||
+          addresses.some(a => a.includes('://') || a.includes('@') || (!a.startsWith('[') && a.split(':').length >= 3));
+
+        let finalRemoteAddr = rawRemoteAddr.trim();
+        if (looksLikeProxy) {
+          const parsedList = addresses.map(a => parseProxyLine(a, importDefaultProto));
+          if (parsedList.some(p => p === null)) {
+            setImportResults(prev => [{
+              line,
+              success: false,
+              message: '代理地址格式错误，支持 socks5://user:pass@ip:port 或 ip:port:user:pass'
+            }, ...prev]);
+            continue;
+          }
+          finalRemoteAddr = parsedList.map(p => serializeProxyEntry(p!, true)).join(',');
+        } else {
+          const isValidFormat = addresses.every(addr => isValidPlainEndpoint(addr));
+          if (!isValidFormat) {
+            setImportResults(prev => [{
+              line,
+              success: false,
+              message: '目标地址格式错误，应为 地址:端口 格式，多个地址用逗号分隔'
+            }, ...prev]);
+            continue;
+          }
         }
 
         try {
@@ -951,8 +1117,12 @@ export default function ForwardPage() {
             name: name.trim(),
             tunnelId: selectedTunnelForImport, // 使用用户选择的隧道
             inPort: portNumber, // 使用指定端口或自动分配
-            remoteAddr: remoteAddr.trim(),
-            strategy: 'fifo'
+            remoteAddr: finalRemoteAddr,
+            strategy: 'fifo',
+            forwardType: looksLikeProxy ? 1 : 0,
+            inProtocol: (inProtoCol && ['auto', 'socks5', 'http'].includes(inProtoCol.trim())) ? inProtoCol.trim() : 'auto',
+            inUser: inUserCol ? inUserCol.trim() : '',
+            inPass: inPassCol || ''
           });
 
           if (response.code === 0) {
@@ -1225,64 +1395,62 @@ export default function ForwardPage() {
             {/* 地址信息 */}
             <div className="space-y-1">
               <div 
-                className={`cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
-                  hasMultipleAddresses(forward.inIp) ? 'hover:bg-default-100 dark:hover:bg-default-200/50' : ''
-                }`}
-                onClick={() => showAddressModal(forward.inIp, forward.inPort, '入口端口')}
-                title={formatInAddress(forward.inIp, forward.inPort)}
+                className="cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 hover:bg-default-100 dark:hover:bg-default-200/50"
+                onClick={() => showAddressModal(forward.inIp, forward.inPort, '入口地址', forward)}
+                title={`点击复制: ${formatInAddress(forward.inIp, forward.inPort, forward)}`}
               >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 min-w-0 flex-1">
                     <span className="text-xs font-medium text-default-600 flex-shrink-0">入口:</span>
                     <code className="text-xs font-mono text-foreground truncate min-w-0">
-                      {formatInAddress(forward.inIp, forward.inPort)}
+                      {formatInAddress(forward.inIp, forward.inPort, forward)}
                     </code>
                   </div>
-                  {hasMultipleAddresses(forward.inIp) && (
-                    <svg className="w-3 h-3 text-default-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                    </svg>
-                  )}
+                  <svg className="w-3 h-3 text-default-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                  </svg>
                 </div>
               </div>
               
               <div 
-                className={`cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
-                  hasMultipleAddresses(forward.remoteAddr) ? 'hover:bg-default-100 dark:hover:bg-default-200/50' : ''
-                }`}
-                onClick={() => showAddressModal(forward.remoteAddr, null, '目标地址')}
-                title={formatRemoteAddress(forward.remoteAddr)}
+                className="cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 hover:bg-default-100 dark:hover:bg-default-200/50"
+                onClick={() => showAddressModal(forward.remoteAddr, null, '目标地址', forward)}
+                title={`点击复制: ${formatRemoteAddress(forward.remoteAddr, forward)}`}
               >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 min-w-0 flex-1">
                     <span className="text-xs font-medium text-default-600 flex-shrink-0">目标:</span>
                     <code className="text-xs font-mono text-foreground truncate min-w-0">
-                      {formatRemoteAddress(forward.remoteAddr)}
+                      {formatRemoteAddress(forward.remoteAddr, forward)}
                     </code>
                   </div>
-                  {hasMultipleAddresses(forward.remoteAddr) && (
-                    <svg className="w-3 h-3 text-default-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                    </svg>
-                  )}
+                  <svg className="w-3 h-3 text-default-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                  </svg>
                 </div>
               </div>
             </div>
 
             {/* 统计信息 */}
-            <div className="flex items-center justify-between pt-2 border-t border-divider">
-              <Chip color={strategyDisplay.color as any} variant="flat" size="sm" className="text-xs">
-                {strategyDisplay.text}
-              </Chip>
+            <div className="flex items-center justify-between pt-2 border-t border-divider gap-1 flex-wrap">
+              <div className="flex items-center gap-1">
+                <Chip color={strategyDisplay.color as any} variant="flat" size="sm" className="text-xs">
+                  {strategyDisplay.text}
+                </Chip>
+                {forward.forwardType === 1 && (
+                  <Chip color="secondary" variant="flat" size="sm" className="text-xs">
+                    {getInProtocolLabel(forward.inProtocol)}{forward.inUser ? '·鉴权' : ''}
+                  </Chip>
+                )}
+              </div>
               <div className="flex items-center gap-1">
                 <Chip variant="flat" size="sm" className="text-xs" color="primary">
                   ↑{formatFlow(forward.inFlow || 0)}
                 </Chip>
-               
-              </div>
-              <Chip variant="flat" size="sm" className="text-xs" color="success">
+                <Chip variant="flat" size="sm" className="text-xs" color="success">
                   ↓{formatFlow(forward.outFlow || 0)}
                 </Chip>
+              </div>
             </div>
           </div>
           
@@ -1615,15 +1783,152 @@ export default function ForwardPage() {
                       }
                     />
                     
+                    <Select
+                      label="转发模式"
+                      selectedKeys={[form.forwardType.toString()]}
+                      onSelectionChange={(keys) => {
+                        const selectedKey = Array.from(keys)[0] as string;
+                        if (selectedKey !== undefined) {
+                          const nextType = parseInt(selectedKey);
+                          setForm(prev => ({ ...prev, forwardType: nextType }));
+                          setErrors(prev => {
+                            const copy = { ...prev };
+                            delete copy.remoteAddr;
+                            return copy;
+                          });
+                        }
+                      }}
+                      variant="bordered"
+                      description={
+                        form.forwardType === 1
+                          ? '代理中转模式：用于托管网站购买的 SOCKS5 / HTTP 住宅IP（支持账号密码鉴权）'
+                          : '普通端口转发模式：原样透传 TCP / UDP 流量到目标 IP:端口'
+                      }
+                    >
+                      <SelectItem key="0">普通端口转发 (TCP + UDP)</SelectItem>
+                      <SelectItem key="1">代理中转 (SOCKS5 / HTTP 住宅IP)</SelectItem>
+                    </Select>
+
+                    {form.forwardType === 1 && (
+                      <div className="p-3 rounded-lg bg-default-50 dark:bg-default-100/50 border border-default-200 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-medium text-foreground">入口连接设置（客户端连中转机）</span>
+                          <Button size="sm" variant="flat" color="secondary" onPress={handleGenerateEntryAuth}>
+                            随机生成鉴权
+                          </Button>
+                        </div>
+
+                        <Select
+                          label="入口支持协议"
+                          selectedKeys={[form.inProtocol]}
+                          onSelectionChange={(keys) => {
+                            const selectedKey = Array.from(keys)[0] as 'auto' | 'socks5' | 'http';
+                            if (selectedKey) {
+                              setForm(prev => ({ ...prev, inProtocol: selectedKey }));
+                            }
+                          }}
+                          variant="bordered"
+                          size="sm"
+                        >
+                          <SelectItem key="auto">SOCKS5 + HTTP 自适应（推荐，同端口双兼容）</SelectItem>
+                          <SelectItem key="socks5">仅 SOCKS5</SelectItem>
+                          <SelectItem key="http">仅 HTTP</SelectItem>
+                        </Select>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <Input
+                            label="入口用户名（可选）"
+                            placeholder="留空则免密连接入口"
+                            value={form.inUser}
+                            onChange={(e) => setForm(prev => ({ ...prev, inUser: e.target.value }))}
+                            variant="bordered"
+                            size="sm"
+                          />
+                          <Input
+                            label="入口密码（可选）"
+                            placeholder="设置后客户端需用此密码连入口"
+                            value={form.inPass}
+                            onChange={(e) => setForm(prev => ({ ...prev, inPass: e.target.value }))}
+                            variant="bordered"
+                            size="sm"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {form.forwardType === 1 && (
+                      <div className="p-3 rounded-lg bg-primary-50/40 dark:bg-primary-900/10 border border-primary-200/60 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-medium text-foreground">快捷填写网站购买的住宅 IP</span>
+                          <div className="flex gap-2">
+                            <Button size="sm" variant="flat" color="primary" onPress={() => handleApplyQuickProxy(false)}>
+                              覆盖填入
+                            </Button>
+                            <Button size="sm" variant="flat" color="success" onPress={() => handleApplyQuickProxy(true)}>
+                              追加一条
+                            </Button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <Select
+                            label="住宅IP协议"
+                            selectedKeys={[quickProxyProto]}
+                            onSelectionChange={(keys) => {
+                              const k = Array.from(keys)[0] as 'socks5' | 'http';
+                              if (k) setQuickProxyProto(k);
+                            }}
+                            variant="bordered"
+                            size="sm"
+                          >
+                            <SelectItem key="socks5">SOCKS5</SelectItem>
+                            <SelectItem key="http">HTTP</SelectItem>
+                          </Select>
+                          <Input
+                            label="住宅IP:端口"
+                            placeholder="如 1.2.3.4:1080 或粘贴 ip:port:user:pass"
+                            value={quickProxyEndpoint}
+                            onChange={(e) => setQuickProxyEndpoint(e.target.value)}
+                            variant="bordered"
+                            size="sm"
+                          />
+                          <Input
+                            label="住宅IP用户名（无则留空）"
+                            placeholder="网站提供的用户名"
+                            value={quickProxyUser}
+                            onChange={(e) => setQuickProxyUser(e.target.value)}
+                            variant="bordered"
+                            size="sm"
+                          />
+                          <Input
+                            label="住宅IP密码（无则留空）"
+                            placeholder="网站提供的密码"
+                            value={quickProxyPass}
+                            onChange={(e) => setQuickProxyPass(e.target.value)}
+                            variant="bordered"
+                            size="sm"
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     <Textarea
-                      label="远程地址"
-                      placeholder="请输入远程地址，多个地址用换行分隔&#10;例如:&#10;192.168.1.100:8080&#10;example.com:3000"
+                      label={form.forwardType === 1 ? "上游住宅代理列表" : "远程地址"}
+                      placeholder={
+                        form.forwardType === 1
+                          ? "每行一条，支持以下任意格式:\nsocks5://用户名:密码@1.2.3.4:1080\nhttp://用户名:密码@1.2.3.4:8080\n1.2.3.4:1080:用户名:密码"
+                          : "请输入远程地址，多个地址用换行分隔\n例如:\n192.168.1.100:8080\nexample.com:3000"
+                      }
                       value={form.remoteAddr}
                       onChange={(e) => setForm(prev => ({ ...prev, remoteAddr: e.target.value }))}
                       isInvalid={!!errors.remoteAddr}
                       errorMessage={errors.remoteAddr}
                       variant="bordered"
-                      description="格式: IP:端口 或 域名:端口，支持多个地址（每行一个）"
+                      description={
+                        form.forwardType === 1
+                          ? "支持填写多条上游住宅IP（每行一条），填写多条时自动开启负载均衡/主备切换"
+                          : "格式: IP:端口 或 域名:端口，支持多个地址（每行一个）"
+                      }
                       minRows={3}
                       maxRows={6}
                     />
@@ -1722,7 +2027,7 @@ export default function ForwardPage() {
             <ModalHeader className="text-base">{addressModalTitle}</ModalHeader>
             <ModalBody className="pb-6">
               <div className="mb-4 text-right">
-                <Button size="sm" onClick={copyAllAddresses}>
+                <Button size="sm" onPress={copyAllAddresses}>
                   复制
                 </Button>
               </div>
@@ -1730,12 +2035,12 @@ export default function ForwardPage() {
               <div className="space-y-2 max-h-60 overflow-y-auto">
                 {addressList.map((item) => (
                   <div key={item.id} className="flex justify-between items-center p-3 border border-default-200 dark:border-default-100 rounded-lg">
-                    <code className="text-sm flex-1 mr-3 text-foreground">{item.address}</code>
+                    <code className="text-sm flex-1 mr-3 text-foreground break-all">{item.address}</code>
                     <Button
                       size="sm"
                       variant="light"
                       isLoading={item.copying}
-                      onClick={() => copyAddress(item)}
+                      onPress={() => copyAddress(item)}
                     >
                       复制
                     </Button>
@@ -1896,7 +2201,7 @@ export default function ForwardPage() {
             <ModalBody className="pb-6">
               <div className="space-y-4">
                 {/* 隧道选择 */}
-                <div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Select
                     label="选择导入隧道"
                     placeholder="请选择要导入的隧道"
@@ -1914,13 +2219,42 @@ export default function ForwardPage() {
                       </SelectItem>
                     ))}
                   </Select>
+
+                  <Select
+                    label="导入模式"
+                    selectedKeys={[importProxyMode]}
+                    onSelectionChange={(keys) => {
+                      const k = Array.from(keys)[0] as 'auto' | 'proxy';
+                      if (k) setImportProxyMode(k);
+                    }}
+                    variant="bordered"
+                  >
+                    <SelectItem key="auto">自动识别（含协议/账号按代理导入）</SelectItem>
+                    <SelectItem key="proxy">强制作为代理中转（SOCKS5/HTTP）</SelectItem>
+                  </Select>
                 </div>
+
+                {importProxyMode === 'proxy' && (
+                  <Select
+                    label="未写协议前缀时默认上游协议"
+                    selectedKeys={[importDefaultProto]}
+                    onSelectionChange={(keys) => {
+                      const k = Array.from(keys)[0] as 'socks5' | 'http';
+                      if (k) setImportDefaultProto(k);
+                    }}
+                    variant="bordered"
+                    size="sm"
+                  >
+                    <SelectItem key="socks5">SOCKS5</SelectItem>
+                    <SelectItem key="http">HTTP</SelectItem>
+                  </Select>
+                )}
 
                 {/* 输入区域 */}
                 <div>
                   <Textarea
                     label="导入数据"
-                    placeholder="请输入要导入的转发数据，格式：目标地址|转发名称|入口端口"
+                    placeholder="普通: 1.2.3.4:8080|名称|入口端口&#10;住宅代理: socks5://user:pass@1.2.3.4:1080|美国家宽1|20001&#10;或: 1.2.3.4:1080:user:pass|美国家宽2"
                     value={importData}
                     onChange={(e) => setImportData(e.target.value)}
                     variant="flat"

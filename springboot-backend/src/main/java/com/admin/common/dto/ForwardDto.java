@@ -31,4 +31,18 @@ public class ForwardDto {
 
     private String interfaceName;
 
+    /**
+     * 0=普通端口转发, 1=代理中转(SOCKS5/HTTP)
+     */
+    private Integer forwardType;
+
+    /**
+     * 入口代理协议: auto / socks5 / http
+     */
+    private String inProtocol;
+
+    private String inUser;
+
+    private String inPass;
+
 } 

@@ -1,5 +1,7 @@
 package com.admin.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import java.io.Serializable;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -32,9 +34,26 @@ public class Forward extends BaseEntity{
 
     private String remoteAddr;
 
+    @TableField(updateStrategy = FieldStrategy.IGNORED)
     private String interfaceName;
 
     private String strategy;
+
+    /**
+     * 0=普通端口转发, 1=代理中转(SOCKS5/HTTP)
+     */
+    private Integer forwardType;
+
+    /**
+     * 入口代理协议: auto / socks5 / http
+     */
+    private String inProtocol;
+
+    @TableField(updateStrategy = FieldStrategy.IGNORED)
+    private String inUser;
+
+    @TableField(updateStrategy = FieldStrategy.IGNORED)
+    private String inPass;
 
     private Long inFlow;
 

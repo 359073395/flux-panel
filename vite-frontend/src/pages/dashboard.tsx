@@ -7,6 +7,8 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 
 
 import { getUserPackageInfo } from "@/api";
+import { copyTextToClipboard } from "@/utils/clipboard";
+import { buildEntryProxyUrl, formatHostPort, formatProxyDisplay, getInProtocolLabel, toEditableProxyLine } from "@/utils/proxy";
 
 interface UserInfo {
   flow: number;
@@ -38,6 +40,10 @@ interface Forward {
   inIp: string;
   inPort: number;
   remoteAddr: string;
+  forwardType?: number;
+  inProtocol?: string;
+  inUser?: string;
+  inPass?: string;
   inFlow: number;
   outFlow: number;
 }
@@ -424,77 +430,52 @@ export default function DashboardPage() {
     return Object.values(groups);
   };
 
-  const formatInAddress = (ipString: string, port: number): string => {
+  const formatInAddress = (ipString: string, port: number, forward?: Forward): string => {
     if (!ipString || !port) return '';
-    
+
     const ips = ipString.split(',').map(ip => ip.trim()).filter(ip => ip);
-    
     if (ips.length === 0) return '';
-    
+
+    if (forward?.forwardType === 1) {
+      const firstUrl = buildEntryProxyUrl(ips[0], port, forward.inProtocol, forward.inUser, forward.inPass);
+      return ips.length === 1 ? firstUrl : `${firstUrl} (+${ips.length - 1})`;
+    }
+
     if (ips.length === 1) {
-      const ip = ips[0];
-      if (ip.includes(':') && !ip.startsWith('[')) {
-        return `[${ip}]:${port}`;
-      } else {
-        return `${ip}:${port}`;
-      }
+      return formatHostPort(ips[0], port);
     }
-    
-    const firstIp = ips[0];
-    let formattedFirstIp;
-    
-    if (firstIp.includes(':') && !firstIp.startsWith('[')) {
-      formattedFirstIp = `[${firstIp}]`;
-    } else {
-      formattedFirstIp = firstIp;
-    }
-    
-    return `${formattedFirstIp}:${port} (+${ips.length - 1})`;
+
+    return `${formatHostPort(ips[0], port)} (+${ips.length - 1})`;
   };
 
-  const formatRemoteAddress = (remoteAddr: string): string => {
+  const formatRemoteAddress = (remoteAddr: string, forward?: Forward): string => {
     if (!remoteAddr) return '';
-    
+
     const addresses = remoteAddr.split(',').map(addr => addr.trim()).filter(addr => addr);
-    
     if (addresses.length === 0) return '';
-    
+
+    const first = forward?.forwardType === 1 ? formatProxyDisplay(addresses[0]) : addresses[0];
     if (addresses.length === 1) {
-      return addresses[0];
+      return first;
     }
-    
-    return `${addresses[0]} (+${addresses.length - 1})`;
+
+    return `${first} (+${addresses.length - 1})`;
   };
 
-  const hasMultipleIps = (ipString: string): boolean => {
-    if (!ipString) return false;
-    const ips = ipString.split(',').map(ip => ip.trim()).filter(ip => ip);
-    return ips.length > 1;
-  };
-
-  const hasMultipleRemoteAddresses = (remoteAddr: string): boolean => {
-    if (!remoteAddr) return false;
-    const addresses = remoteAddr.split(',').map(addr => addr.trim()).filter(addr => addr);
-    return addresses.length > 1;
-  };
-
-  const showAddressModal = (ipString: string, port: number, title: string) => {
+  const showAddressModal = (ipString: string, port: number, title: string, forward?: Forward) => {
     if (!ipString || !port) return;
-    
+
     const ips = ipString.split(',').map(ip => ip.trim()).filter(ip => ip);
-    
+
     if (ips.length <= 1) {
-              copyToClipboard(formatInAddress(ipString, port));
+      copyToClipboard(formatInAddress(ipString, port, forward));
       return;
     }
-    
+
     const formattedList = ips.map((ip, index) => {
-      let formattedAddress;
-      if (ip.includes(':') && !ip.startsWith('[')) {
-        formattedAddress = `[${ip}]:${port}`;
-      } else {
-        formattedAddress = `${ip}:${port}`;
-      }
+      const formattedAddress = forward?.forwardType === 1
+        ? buildEntryProxyUrl(ip, port, forward.inProtocol, forward.inUser, forward.inPass)
+        : formatHostPort(ip, port);
       return {
         id: index,
         ip: ip,
@@ -502,31 +483,33 @@ export default function DashboardPage() {
         copying: false
       };
     });
-    
+
     setAddressList(formattedList);
     setAddressModalTitle(`${title} (${ips.length}个)`);
     setAddressModalOpen(true);
   };
 
-  const showRemoteAddressModal = (remoteAddr: string, title: string) => {
+  const showRemoteAddressModal = (remoteAddr: string, title: string, forward?: Forward) => {
     if (!remoteAddr) return;
-    
+
     const addresses = remoteAddr.split(',').map(addr => addr.trim()).filter(addr => addr);
-    
+
     if (addresses.length <= 1) {
-              copyToClipboard(remoteAddr);
+      const single = forward?.forwardType === 1 ? toEditableProxyLine(addresses[0] || remoteAddr) : remoteAddr;
+      copyToClipboard(single);
       return;
     }
-    
+
     const formattedList = addresses.map((address, index) => {
+      const val = forward?.forwardType === 1 ? toEditableProxyLine(address) : address;
       return {
         id: index,
-        ip: address,
-        address: address,
+        ip: val,
+        address: val,
         copying: false
       };
     });
-    
+
     setAddressList(formattedList);
     setAddressModalTitle(`${title} (${addresses.length}个)`);
     setAddressModalOpen(true);
@@ -534,7 +517,7 @@ export default function DashboardPage() {
 
   const copyToClipboard = async (text: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyTextToClipboard(text);
       toast.success(`已复制`);
     } catch (error) {
       toast.error('复制失败');
@@ -873,22 +856,29 @@ export default function DashboardPage() {
                          <div key={forward.id} className="bg-white dark:bg-default-100/50 border border-gray-200 dark:border-default-200 rounded-lg p-3 hover:shadow-md transition-shadow">
                           <div className="space-y-3">
                             <div>
-                              <h4 className="font-medium text-foreground text-sm mb-2 truncate">{forward.name}</h4>
+                              <div className="flex items-center justify-between gap-2 mb-2">
+                                <h4 className="font-medium text-foreground text-sm truncate">{forward.name}</h4>
+                                {forward.forwardType === 1 && (
+                                  <span className="px-1.5 py-0.5 bg-secondary-100 text-secondary-700 rounded text-[10px] flex-shrink-0">
+                                    {getInProtocolLabel(forward.inProtocol)}
+                                  </span>
+                                )}
+                              </div>
                               <div className="space-y-1">
                                 <code 
-                                  className={`block px-2 py-1 bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-300 rounded font-mono text-xs truncate ${hasMultipleIps(forward.inIp) ? 'cursor-pointer hover:bg-green-200 dark:hover:bg-green-500/30' : ''}`}
-                                  onClick={() => hasMultipleIps(forward.inIp) && showAddressModal(forward.inIp, forward.inPort, '入口地址')}
-                                  title={formatInAddress(forward.inIp, forward.inPort)}
+                                  className="block px-2 py-1 bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-300 rounded font-mono text-xs truncate cursor-pointer hover:bg-green-200 dark:hover:bg-green-500/30"
+                                  onClick={() => showAddressModal(forward.inIp, forward.inPort, '入口地址', forward)}
+                                  title={formatInAddress(forward.inIp, forward.inPort, forward)}
                                 >
-                                  {formatInAddress(forward.inIp, forward.inPort)}
+                                  {formatInAddress(forward.inIp, forward.inPort, forward)}
                                 </code>
                                 <div className="text-center text-default-400 text-xs">↓</div>
                                 <code 
-                                  className={`block px-2 py-1 bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 rounded font-mono text-xs truncate ${hasMultipleRemoteAddresses(forward.remoteAddr) ? 'cursor-pointer hover:bg-blue-200 dark:hover:bg-blue-500/30' : ''}`}
-                                  onClick={() => hasMultipleRemoteAddresses(forward.remoteAddr) && showRemoteAddressModal(forward.remoteAddr, '出口地址')}
-                                  title={formatRemoteAddress(forward.remoteAddr)}
+                                  className="block px-2 py-1 bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 rounded font-mono text-xs truncate cursor-pointer hover:bg-blue-200 dark:hover:bg-blue-500/30"
+                                  onClick={() => showRemoteAddressModal(forward.remoteAddr, '出口地址', forward)}
+                                  title={formatRemoteAddress(forward.remoteAddr, forward)}
                                 >
-                                  {formatRemoteAddress(forward.remoteAddr)}
+                                  {formatRemoteAddress(forward.remoteAddr, forward)}
                                 </code>
                               </div>
                             </div>
@@ -929,7 +919,7 @@ export default function DashboardPage() {
             <ModalHeader className="text-base">{addressModalTitle}</ModalHeader>
             <ModalBody className="pb-6">
               <div className="mb-4 text-right">
-                <Button size="sm" onClick={copyAllAddresses}>
+                <Button size="sm" onPress={copyAllAddresses}>
                   复制全部
                 </Button>
               </div>
@@ -937,12 +927,12 @@ export default function DashboardPage() {
               <div className="space-y-2 max-h-60 overflow-y-auto">
                 {addressList.map((item) => (
                   <div key={item.id} className="flex justify-between items-center p-3 border border-default-200 dark:border-default-100 rounded-lg">
-                    <code className="text-sm flex-1 mr-3 text-foreground">{item.address}</code>
+                    <code className="text-sm flex-1 mr-3 text-foreground break-all">{item.address}</code>
                     <Button
                       size="sm"
                       variant="light"
                       isLoading={item.copying}
-                      onClick={() => copyAddress(item)}
+                      onPress={() => copyAddress(item)}
                     >
                       复制
                     </Button>

@@ -8,9 +8,9 @@ export LC_ALL=C
 
 
 # 全局下载地址配置
-DOCKER_COMPOSEV4_URL="https://github.com/bqlpfy/flux-panel/releases/download/1.4.3/docker-compose-v4.yml"
-DOCKER_COMPOSEV6_URL="https://github.com/bqlpfy/flux-panel/releases/download/1.4.3/docker-compose-v6.yml"
-GOST_SQL_URL="https://github.com/bqlpfy/flux-panel/releases/download/1.4.3/gost.sql"
+DOCKER_COMPOSEV4_URL="https://raw.githubusercontent.com/359073395/flux-panel/refs/heads/main/docker-compose-v4.yml"
+DOCKER_COMPOSEV6_URL="https://raw.githubusercontent.com/359073395/flux-panel/refs/heads/main/docker-compose-v6.yml"
+GOST_SQL_URL="https://raw.githubusercontent.com/359073395/flux-panel/refs/heads/main/gost.sql"
 
 COUNTRY=$(curl -s https://ipinfo.io/country)
 if [ "$COUNTRY" = "CN" ]; then
@@ -227,8 +227,7 @@ EOF
 
   echo "🎉 部署完成"
   echo "🌐 访问地址: http://服务器IP:$FRONTEND_PORT"
-  echo "📖 部署完成后请阅读下使用文档，求求了啊，不要上去就是一顿操作"
-  echo "📚 文档地址: https://tes.cc/guide.html"
+  echo "   支持的协议：TCP/UDP 端口转发 + SOCKS5 / HTTP 住宅 IP 代理中转"
   echo "💡 默认管理员账号: admin_user / admin_user"
   echo "⚠️  登录后请立即修改默认密码！"
 
@@ -237,8 +236,17 @@ EOF
 
 # 更新功能
 update_panel() {
-  echo "🔄 开始更新面板..."
+  echo "🔄 开始更新面板（保留现有 .env 配置与 mysql_data 数据卷）..."
   check_docker
+
+  if docker ps --format "{{.Names}}" | grep -q "^gost-mysql$" && [[ -f ".env" ]]; then
+    echo "💾 更新前自动备份现有数据库..."
+    export_migration_sql || echo "⚠️ 自动备份失败，将继续更新（现有 mysql_data 数据卷不会被删除）"
+  fi
+
+  if [[ -f "docker-compose.yml" ]]; then
+    cp docker-compose.yml "docker-compose.yml.bak.$(date +%Y%m%d_%H%M%S)"
+  fi
 
   echo "🔽 下载最新配置文件..."
   DOCKER_COMPOSE_URL=$(get_docker_compose_url)
@@ -899,10 +907,59 @@ PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
--- 为现有记录设置当前毫秒时间戳（仅当 created_time 为 0 或 NULL 时）
+-- 为现有记录设置默认当前毫秒时间戳（仅当 created_time 为 0 或 NULL 时）
 UPDATE \`statistics_flow\`
 SET \`created_time\` = UNIX_TIMESTAMP() * 1000
 WHERE \`created_time\` = 0 OR \`created_time\` IS NULL;
+
+-- forward 表：SOCKS5/HTTP 代理中转字段（幂等补齐）
+SET @sql = (
+  SELECT IF(
+    NOT EXISTS (
+      SELECT 1 FROM information_schema.COLUMNS
+      WHERE table_schema = DATABASE() AND table_name = 'forward' AND column_name = 'forward_type'
+    ),
+    'ALTER TABLE \`forward\` ADD COLUMN \`forward_type\` INT(10) NOT NULL DEFAULT 0;',
+    'SELECT "Column \`forward_type\` already exists in \`forward\`";'
+  )
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @sql = (
+  SELECT IF(
+    NOT EXISTS (
+      SELECT 1 FROM information_schema.COLUMNS
+      WHERE table_schema = DATABASE() AND table_name = 'forward' AND column_name = 'in_protocol'
+    ),
+    'ALTER TABLE \`forward\` ADD COLUMN \`in_protocol\` VARCHAR(20) NOT NULL DEFAULT "auto";',
+    'SELECT "Column \`in_protocol\` already exists in \`forward\`";'
+  )
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @sql = (
+  SELECT IF(
+    NOT EXISTS (
+      SELECT 1 FROM information_schema.COLUMNS
+      WHERE table_schema = DATABASE() AND table_name = 'forward' AND column_name = 'in_user'
+    ),
+    'ALTER TABLE \`forward\` ADD COLUMN \`in_user\` VARCHAR(100) DEFAULT NULL;',
+    'SELECT "Column \`in_user\` already exists in \`forward\`";'
+  )
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @sql = (
+  SELECT IF(
+    NOT EXISTS (
+      SELECT 1 FROM information_schema.COLUMNS
+      WHERE table_schema = DATABASE() AND table_name = 'forward' AND column_name = 'in_pass'
+    ),
+    'ALTER TABLE \`forward\` ADD COLUMN \`in_pass\` VARCHAR(100) DEFAULT NULL;',
+    'SELECT "Column \`in_pass\` already exists in \`forward\`";'
+  )
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 EOF
 

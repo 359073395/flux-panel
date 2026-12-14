@@ -7,7 +7,9 @@ import com.admin.common.dto.GostDto;
 import com.admin.common.lang.R;
 import com.admin.common.utils.GostUtil;
 import com.admin.common.utils.JwtUtil;
+import com.admin.common.utils.ProxyTargetUtil;
 import com.admin.common.utils.WebSocketServer;
+import org.apache.commons.lang3.StringUtils;
 import com.admin.entity.*;
 import com.admin.mapper.ForwardMapper;
 import com.admin.service.*;
@@ -91,7 +93,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
 
         // 5. 创建并保存Forward对象
-        Forward forward = createForwardEntity(forwardDto, currentUser, portAllocation);
+        Forward forward;
+        try {
+            forward = createForwardEntity(forwardDto, currentUser, portAllocation);
+        } catch (IllegalArgumentException e) {
+            return R.err(e.getMessage());
+        }
         if (!this.save(forward)) {
             return R.err("端口转发创建失败");
         }
@@ -215,7 +222,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
 
         // 6. 更新Forward对象
-        Forward updatedForward = updateForwardEntity(forwardUpdateDto, existForward, tunnel);
+        Forward updatedForward;
+        try {
+            updatedForward = updateForwardEntity(forwardUpdateDto, existForward, tunnel);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return R.err(e.getMessage());
+        }
 
         // 7. 获取所需的节点信息
         NodeInfo nodeInfo = getRequiredNodes(tunnel);
@@ -223,14 +235,22 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             return R.err(nodeInfo.getErrorMessage());
         }
 
+        Integer effectiveLimiter = permissionResult != null
+                ? permissionResult.getLimiter()
+                : (userTunnel != null ? userTunnel.getSpeedId() : null);
+        boolean forwardTypeChanged = !Objects.equals(
+                GostUtil.isProxyMode(existForward),
+                GostUtil.isProxyMode(updatedForward)
+        );
+
         // 8. 调用Gost服务更新转发
         R gostResult;
-        if (tunnelChanged) {
-            // 隧道变化时：先删除原配置，再创建新配置
-            gostResult = updateGostServicesWithTunnelChange(existForward, updatedForward, tunnel, permissionResult != null ? permissionResult.getLimiter() : null, nodeInfo, userTunnel);
+        if (tunnelChanged || forwardTypeChanged) {
+            // 隧道或转发模式变化时：先删除原配置，再创建新配置
+            gostResult = updateGostServicesWithTunnelChange(existForward, updatedForward, tunnel, effectiveLimiter, nodeInfo, userTunnel);
         } else {
             // 隧道未变化时：直接更新配置
-            gostResult = updateGostServices(updatedForward, tunnel, permissionResult != null ? permissionResult.getLimiter() : null, nodeInfo, userTunnel);
+            gostResult = updateGostServices(updatedForward, tunnel, effectiveLimiter, nodeInfo, userTunnel);
         }
 
         if (gostResult.getCode() != 0) {
@@ -397,8 +417,9 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         String serviceName = buildServiceName(forward.getId(), forward.getUserId(), userTunnel);
         GostDto gostResult;
 
+        boolean proxyMode = GostUtil.isProxyMode(forward);
         if ("PauseService".equals(gostMethod)) {
-            gostResult = GostUtil.PauseService(nodeInfo.getInNode().getId(), serviceName);
+            gostResult = GostUtil.PauseService(nodeInfo.getInNode().getId(), serviceName, proxyMode);
 
             // 隧道转发需要同时暂停远端服务
             if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD && nodeInfo.getOutNode() != null) {
@@ -408,7 +429,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
                 }
             }
         } else {
-            gostResult = GostUtil.ResumeService(nodeInfo.getInNode().getId(), serviceName);
+            gostResult = GostUtil.ResumeService(nodeInfo.getInNode().getId(), serviceName, proxyMode);
 
             // 隧道转发需要同时恢复远端服务
             if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD && nodeInfo.getOutNode() != null) {
@@ -574,67 +595,11 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      * 支持格式: ip:port, [ipv6]:port, domain:port
      */
     private String extractIpFromAddress(String address) {
-        if (address == null || address.trim().isEmpty()) {
-            return null;
-        }
-
-        address = address.trim();
-
-        // IPv6格式: [ipv6]:port
-        if (address.startsWith("[")) {
-            int closeBracket = address.indexOf(']');
-            if (closeBracket > 1) {
-                return address.substring(1, closeBracket);
-            }
-        }
-
-        // IPv4或域名格式: ip:port 或 domain:port
-        int lastColon = address.lastIndexOf(':');
-        if (lastColon > 0) {
-            return address.substring(0, lastColon);
-        }
-
-        // 如果没有端口，直接返回地址
-        return address;
+        return ProxyTargetUtil.extractHost(address);
     }
 
-    /**
-     * 从地址字符串中提取端口号
-     * 支持格式: ip:port, [ipv6]:port, domain:port
-     */
     private int extractPortFromAddress(String address) {
-        if (address == null || address.trim().isEmpty()) {
-            return -1;
-        }
-
-        address = address.trim();
-
-        // IPv6格式: [ipv6]:port
-        if (address.startsWith("[")) {
-            int closeBracket = address.indexOf(']');
-            if (closeBracket > 1 && closeBracket + 1 < address.length() && address.charAt(closeBracket + 1) == ':') {
-                String portStr = address.substring(closeBracket + 2);
-                try {
-                    return Integer.parseInt(portStr);
-                } catch (NumberFormatException e) {
-                    return -1;
-                }
-            }
-        }
-
-        // IPv4或域名格式: ip:port 或 domain:port
-        int lastColon = address.lastIndexOf(':');
-        if (lastColon > 0 && lastColon + 1 < address.length()) {
-            String portStr = address.substring(lastColon + 1);
-            try {
-                return Integer.parseInt(portStr);
-            } catch (NumberFormatException e) {
-                return -1;
-            }
-        }
-
-        // 如果没有端口，返回-1表示无法解析
-        return -1;
+        return ProxyTargetUtil.extractPort(address);
     }
 
     /**
@@ -929,6 +894,14 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         Forward forward = new Forward();
         // 先复制DTO的属性，再设置其他属性，避免被覆盖
         BeanUtils.copyProperties(forwardDto, forward);
+        int forwardType = (forwardDto.getForwardType() != null && forwardDto.getForwardType() == 1) ? 1 : 0;
+        forward.setForwardType(forwardType);
+        forward.setInProtocol(GostUtil.normalizeInProtocol(forwardDto.getInProtocol()));
+        forward.setInUser(StringUtils.trimToEmpty(forwardDto.getInUser()));
+        forward.setInPass(StringUtils.trimToEmpty(forwardDto.getInPass()));
+        if (forwardType == 1) {
+            forward.setRemoteAddr(ProxyTargetUtil.normalizeProxyRemoteAddr(forwardDto.getRemoteAddr()));
+        }
         forward.setStatus(FORWARD_STATUS_ACTIVE);
         forward.setInPort(portAllocation.getInPort());
         forward.setOutPort(portAllocation.getOutPort());
@@ -945,6 +918,24 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
     private Forward updateForwardEntity(ForwardUpdateDto forwardUpdateDto, Forward existForward, Tunnel tunnel) {
         Forward forward = new Forward();
         BeanUtils.copyProperties(forwardUpdateDto, forward);
+        Integer reqType = forwardUpdateDto.getForwardType();
+        int forwardType = reqType != null
+                ? (reqType == 1 ? 1 : 0)
+                : (existForward.getForwardType() != null && existForward.getForwardType() == 1 ? 1 : 0);
+        forward.setForwardType(forwardType);
+        String inProto = StringUtils.isNotBlank(forwardUpdateDto.getInProtocol())
+                ? forwardUpdateDto.getInProtocol()
+                : existForward.getInProtocol();
+        forward.setInProtocol(GostUtil.normalizeInProtocol(inProto));
+        forward.setInUser(forwardUpdateDto.getInUser() != null
+                ? StringUtils.trimToEmpty(forwardUpdateDto.getInUser())
+                : StringUtils.trimToEmpty(existForward.getInUser()));
+        forward.setInPass(forwardUpdateDto.getInPass() != null
+                ? StringUtils.trimToEmpty(forwardUpdateDto.getInPass())
+                : StringUtils.trimToEmpty(existForward.getInPass()));
+        if (forwardType == 1) {
+            forward.setRemoteAddr(ProxyTargetUtil.normalizeProxyRemoteAddr(forwardUpdateDto.getRemoteAddr()));
+        }
 
         // 处理端口分配逻辑
         boolean tunnelChanged = !existForward.getTunnelId().equals(forwardUpdateDto.getTunnelId());
@@ -961,7 +952,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
             PortAllocation portAllocation = allocatePorts(tunnel, specifiedInPort, forwardUpdateDto.getId());
             if (portAllocation.isHasError()) {
-                throw new RuntimeException(portAllocation.getErrorMessage());
+                throw new IllegalStateException(portAllocation.getErrorMessage());
             }
             forward.setInPort(portAllocation.getInPort());
             forward.setOutPort(portAllocation.getOutPort());
@@ -980,6 +971,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      */
     private R createGostServices(Forward forward, Tunnel tunnel, Integer limiter, NodeInfo nodeInfo, UserTunnel userTunnel) {
         String serviceName = buildServiceName(forward.getId(), forward.getUserId(), userTunnel);
+        boolean proxyMode = GostUtil.isProxyMode(forward);
 
         // 隧道转发需要创建链和远程服务
         if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
@@ -989,11 +981,29 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
                 return chainResult;
             }
 
-            R remoteResult = createRemoteService(nodeInfo.getOutNode(), serviceName, forward, tunnel.getProtocol(), forward.getInterfaceName());
+            if (proxyMode) {
+                R outChainResult = createProxyChainService(nodeInfo.getOutNode(), serviceName, forward);
+                if (outChainResult.getCode() != 0) {
+                    GostUtil.DeleteChains(nodeInfo.getInNode().getId(), serviceName);
+                    GostUtil.DeleteChains(nodeInfo.getOutNode().getId(), serviceName);
+                    return outChainResult;
+                }
+            }
+
+            R remoteResult = createRemoteService(nodeInfo.getOutNode(), serviceName, forward, tunnel.getProtocol(), forward.getInterfaceName(), proxyMode);
             if (remoteResult.getCode() != 0) {
                 GostUtil.DeleteChains(nodeInfo.getInNode().getId(), serviceName);
                 GostUtil.DeleteRemoteService(nodeInfo.getOutNode().getId(), serviceName);
+                if (proxyMode) {
+                    GostUtil.DeleteChains(nodeInfo.getOutNode().getId(), serviceName);
+                }
                 return remoteResult;
+            }
+        } else if (proxyMode) {
+            R proxyChainResult = createProxyChainService(nodeInfo.getInNode(), serviceName, forward);
+            if (proxyChainResult.getCode() != 0) {
+                GostUtil.DeleteChains(nodeInfo.getInNode().getId(), serviceName);
+                return proxyChainResult;
             }
         }
 
@@ -1003,12 +1013,16 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             interfaceName = forward.getInterfaceName();
         }
 
-
         R serviceResult = createMainService(nodeInfo.getInNode(), serviceName, forward, limiter, tunnel.getType(), tunnel, forward.getStrategy(), interfaceName);
         if (serviceResult.getCode() != 0) {
-            GostUtil.DeleteChains(nodeInfo.getInNode().getId(), serviceName);
-            if (nodeInfo.getOutNode() != null) {
+            if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD || proxyMode) {
+                GostUtil.DeleteChains(nodeInfo.getInNode().getId(), serviceName);
+            }
+            if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD && nodeInfo.getOutNode() != null) {
                 GostUtil.DeleteRemoteService(nodeInfo.getOutNode().getId(), serviceName);
+                if (proxyMode) {
+                    GostUtil.DeleteChains(nodeInfo.getOutNode().getId(), serviceName);
+                }
             }
             return serviceResult;
         }
@@ -1020,6 +1034,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      */
     private R updateGostServices(Forward forward, Tunnel tunnel, Integer limiter, NodeInfo nodeInfo, UserTunnel userTunnel) {
         String serviceName = buildServiceName(forward.getId(), forward.getUserId(), userTunnel);
+        boolean proxyMode = GostUtil.isProxyMode(forward);
 
         // 隧道转发需要更新链和远程服务
         if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
@@ -1029,10 +1044,24 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
                 return chainResult;
             }
 
-            R remoteResult = updateRemoteService(nodeInfo.getOutNode(), serviceName, forward, tunnel.getProtocol(), forward.getInterfaceName());
+            if (proxyMode) {
+                R outChainResult = updateProxyChainService(nodeInfo.getOutNode(), serviceName, forward);
+                if (outChainResult.getCode() != 0) {
+                    updateForwardStatusToError(forward);
+                    return outChainResult;
+                }
+            }
+
+            R remoteResult = updateRemoteService(nodeInfo.getOutNode(), serviceName, forward, tunnel.getProtocol(), forward.getInterfaceName(), proxyMode);
             if (remoteResult.getCode() != 0) {
                 updateForwardStatusToError(forward);
                 return remoteResult;
+            }
+        } else if (proxyMode) {
+            R proxyChainResult = updateProxyChainService(nodeInfo.getInNode(), serviceName, forward);
+            if (proxyChainResult.getCode() != 0) {
+                updateForwardStatusToError(forward);
+                return proxyChainResult;
             }
         }
         String interfaceName = null;
@@ -1084,28 +1113,31 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         // 获取原隧道的用户隧道关系
         UserTunnel oldUserTunnel = getUserTunnel(forward.getUserId(), oldTunnel.getId().intValue());
         String serviceName = buildServiceName(forward.getId(), forward.getUserId(), oldUserTunnel);
+        boolean proxyMode = GostUtil.isProxyMode(forward);
 
         // 获取原隧道的节点信息
         NodeInfo oldNodeInfo = getRequiredNodes(oldTunnel);
 
         // 删除主服务（使用原隧道的入口节点）
         if (!oldNodeInfo.isHasError() && oldNodeInfo.getInNode() != null) {
-            GostDto serviceResult = GostUtil.DeleteService(oldNodeInfo.getInNode().getId(), serviceName);
+            GostDto serviceResult = GostUtil.DeleteService(oldNodeInfo.getInNode().getId(), serviceName, proxyMode);
             if (!isGostOperationSuccess(serviceResult)) {
                 log.info("删除主服务失败: {}", serviceResult.getMsg());
             }
         }
 
-        // 如果原隧道是隧道转发类型，需要删除链和远程服务
-        if (oldTunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
-            // 删除链服务
+        // 如果原隧道是隧道转发类型或代理模式，需要删除链和远程服务
+        if (oldTunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD || proxyMode) {
+            // 删除入口链服务
             if (!oldNodeInfo.isHasError() && oldNodeInfo.getInNode() != null) {
                 GostDto chainResult = GostUtil.DeleteChains(oldNodeInfo.getInNode().getId(), serviceName);
                 if (!isGostOperationSuccess(chainResult)) {
                     log.info("删除链服务失败: {}", chainResult.getMsg());
                 }
             }
+        }
 
+        if (oldTunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
             // 删除远程服务（即使节点信息获取失败，也要尝试删除）
             Node outNode = null;
             if (!oldNodeInfo.isHasError()) {
@@ -1120,6 +1152,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
                 if (!isGostOperationSuccess(remoteResult)) {
                     log.info("删除远程服务失败: {}", remoteResult.getMsg());
                 }
+                if (proxyMode) {
+                    GostDto outChainResult = GostUtil.DeleteChains(outNode.getId(), serviceName);
+                    if (!isGostOperationSuccess(outChainResult)) {
+                        log.info("删除出口链服务失败: {}", outChainResult.getMsg());
+                    }
+                }
             }
         }
 
@@ -1131,24 +1169,32 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      */
     private R deleteGostServices(Forward forward, Tunnel tunnel, NodeInfo nodeInfo, UserTunnel userTunnel) {
         String serviceName = buildServiceName(forward.getId(), forward.getUserId(), userTunnel);
+        boolean proxyMode = GostUtil.isProxyMode(forward);
 
         // 删除主服务
-        GostDto serviceResult = GostUtil.DeleteService(nodeInfo.getInNode().getId(), serviceName);
+        GostDto serviceResult = GostUtil.DeleteService(nodeInfo.getInNode().getId(), serviceName, proxyMode);
         if (!isGostOperationSuccess(serviceResult)) {
             return R.err(serviceResult.getMsg());
         }
 
-        // 隧道转发需要删除链和远程服务
-        if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
+        // 隧道转发或代理模式需要删除链
+        if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD || proxyMode) {
             GostDto chainResult = GostUtil.DeleteChains(nodeInfo.getInNode().getId(), serviceName);
             if (!isGostOperationSuccess(chainResult)) {
                 return R.err(chainResult.getMsg());
             }
+        }
 
-            if (nodeInfo.getOutNode() != null) {
-                GostDto remoteResult = GostUtil.DeleteRemoteService(nodeInfo.getOutNode().getId(), serviceName);
-                if (!isGostOperationSuccess(remoteResult)) {
-                    return R.err(remoteResult.getMsg());
+        // 隧道转发需要删除远程服务及出口代理链
+        if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD && nodeInfo.getOutNode() != null) {
+            GostDto remoteResult = GostUtil.DeleteRemoteService(nodeInfo.getOutNode().getId(), serviceName);
+            if (!isGostOperationSuccess(remoteResult)) {
+                return R.err(remoteResult.getMsg());
+            }
+            if (proxyMode) {
+                GostDto outChainResult = GostUtil.DeleteChains(nodeInfo.getOutNode().getId(), serviceName);
+                if (!isGostOperationSuccess(outChainResult)) {
+                    return R.err(outChainResult.getMsg());
                 }
             }
         }
@@ -1169,10 +1215,18 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
     }
 
     /**
+     * 创建代理上游链服务（SOCKS5/HTTP）
+     */
+    private R createProxyChainService(Node targetNode, String serviceName, Forward forward) {
+        GostDto result = GostUtil.AddProxyChains(targetNode.getId(), serviceName, forward.getRemoteAddr(), forward.getStrategy(), forward.getInterfaceName());
+        return isGostOperationSuccess(result) ? R.ok() : R.err(result.getMsg());
+    }
+
+    /**
      * 创建远程服务
      */
-    private R createRemoteService(Node outNode, String serviceName, Forward forward, String protocol, String interfaceName) {
-        GostDto result = GostUtil.AddRemoteService(outNode.getId(), serviceName, forward.getOutPort(), forward.getRemoteAddr(), protocol, forward.getStrategy(), interfaceName);
+    private R createRemoteService(Node outNode, String serviceName, Forward forward, String protocol, String interfaceName, boolean proxyMode) {
+        GostDto result = GostUtil.AddRemoteService(outNode.getId(), serviceName, forward.getOutPort(), forward.getRemoteAddr(), protocol, forward.getStrategy(), interfaceName, proxyMode);
         return isGostOperationSuccess(result) ? R.ok() : R.err(result.getMsg());
     }
 
@@ -1180,7 +1234,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      * 创建主服务
      */
     private R createMainService(Node inNode, String serviceName, Forward forward, Integer limiter, Integer tunnelType, Tunnel tunnel, String strategy, String interfaceName) {
-        GostDto result = GostUtil.AddService(inNode.getId(), serviceName, forward.getInPort(), limiter, forward.getRemoteAddr(), tunnelType, tunnel, strategy, interfaceName);
+        GostDto result = GostUtil.AddService(inNode.getId(), serviceName, forward.getInPort(), limiter, forward.getRemoteAddr(), tunnelType, tunnel, strategy, interfaceName, forward);
         return isGostOperationSuccess(result) ? R.ok() : R.err(result.getMsg());
     }
 
@@ -1201,13 +1255,24 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
     }
 
     /**
+     * 更新代理上游链服务（SOCKS5/HTTP）
+     */
+    private R updateProxyChainService(Node targetNode, String serviceName, Forward forward) {
+        GostDto result = GostUtil.UpdateProxyChains(targetNode.getId(), serviceName, forward.getRemoteAddr(), forward.getStrategy(), forward.getInterfaceName());
+        if (result.getMsg().contains(GOST_NOT_FOUND_MSG)) {
+            result = GostUtil.AddProxyChains(targetNode.getId(), serviceName, forward.getRemoteAddr(), forward.getStrategy(), forward.getInterfaceName());
+        }
+        return isGostOperationSuccess(result) ? R.ok() : R.err(result.getMsg());
+    }
+
+    /**
      * 更新远程服务
      */
-    private R updateRemoteService(Node outNode, String serviceName, Forward forward, String protocol, String interfaceName) {
+    private R updateRemoteService(Node outNode, String serviceName, Forward forward, String protocol, String interfaceName, boolean proxyMode) {
         // 创建新远程服务
-        GostDto createResult = GostUtil.UpdateRemoteService(outNode.getId(), serviceName, forward.getOutPort(), forward.getRemoteAddr(), protocol, forward.getStrategy(), interfaceName);
+        GostDto createResult = GostUtil.UpdateRemoteService(outNode.getId(), serviceName, forward.getOutPort(), forward.getRemoteAddr(), protocol, forward.getStrategy(), interfaceName, proxyMode);
         if (createResult.getMsg().contains(GOST_NOT_FOUND_MSG)) {
-            createResult = GostUtil.AddRemoteService(outNode.getId(), serviceName, forward.getOutPort(), forward.getRemoteAddr(), protocol, forward.getStrategy(), interfaceName);
+            createResult = GostUtil.AddRemoteService(outNode.getId(), serviceName, forward.getOutPort(), forward.getRemoteAddr(), protocol, forward.getStrategy(), interfaceName, proxyMode);
         }
         return isGostOperationSuccess(createResult) ? R.ok() : R.err(createResult.getMsg());
     }
@@ -1216,10 +1281,10 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      * 更新主服务
      */
     private R updateMainService(Node inNode, String serviceName, Forward forward, Integer limiter, Integer tunnelType, Tunnel tunnel, String strategy, String interfaceName) {
-        GostDto result = GostUtil.UpdateService(inNode.getId(), serviceName, forward.getInPort(), limiter, forward.getRemoteAddr(), tunnelType, tunnel, strategy, interfaceName);
+        GostDto result = GostUtil.UpdateService(inNode.getId(), serviceName, forward.getInPort(), limiter, forward.getRemoteAddr(), tunnelType, tunnel, strategy, interfaceName, forward);
 
         if (result.getMsg().contains(GOST_NOT_FOUND_MSG)) {
-            result = GostUtil.AddService(inNode.getId(), serviceName, forward.getInPort(), limiter, forward.getRemoteAddr(), tunnelType, tunnel, strategy, interfaceName);
+            result = GostUtil.AddService(inNode.getId(), serviceName, forward.getInPort(), limiter, forward.getRemoteAddr(), tunnelType, tunnel, strategy, interfaceName, forward);
         }
 
         return isGostOperationSuccess(result) ? R.ok() : R.err(result.getMsg());
