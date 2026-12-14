@@ -1,4 +1,4 @@
-name: Build and Publish Docker Images
+name: Build and Publish Docker Images & Gost Binaries
 
 on:
   push:
@@ -59,3 +59,35 @@ jobs:
             ${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,scope=frontend,mode=max
+
+  build-gost:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ./go-gost/go.mod
+
+      - name: Build go-gost binaries (amd64 & arm64)
+        working-directory: ./go-gost
+        run: |
+          mkdir -p ../dist-gost
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../dist-gost/gost-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o ../dist-gost/gost-arm64 .
+
+      - name: Publish gost binaries to latest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: FluxPanel Mod Latest
+          files: |
+            dist-gost/gost-amd64
+            dist-gost/gost-arm64
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

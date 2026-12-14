@@ -362,8 +362,8 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
 
         StringBuilder command = new StringBuilder();
         
-        // 第一部分：下载安装脚本  
-        command.append("curl -L https://github.com/bqlpfy/flux-panel/releases/download/1.4.3/install.sh")
+        // 第一部分：下载安装脚本
+        command.append("curl -L https://raw.githubusercontent.com/359073395/flux-panel/refs/heads/main/install.sh")
                .append(" -o ./install.sh && chmod +x ./install.sh && ");
         
         // 处理服务器地址，如果是IPv6需要添加方括号
@@ -387,28 +387,37 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
         if (StrUtil.isBlank(serverAddr)) {
             return serverAddr;
         }
-        
-        // 如果已经被方括号包裹，直接返回
-        if (serverAddr.startsWith("[")) {
-            return serverAddr;
+        String trimmed = serverAddr.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
         }
-        
+        String lower = trimmed.toLowerCase();
+        if (lower.startsWith("http://") || lower.startsWith("https://")
+                || lower.startsWith("ws://") || lower.startsWith("wss://")) {
+            return trimmed;
+        }
+
+        // 如果已经被方括号包裹，直接返回
+        if (trimmed.startsWith("[")) {
+            return trimmed;
+        }
+
         // 查找最后一个冒号，分离主机和端口
-        int lastColonIndex = serverAddr.lastIndexOf(':');
+        int lastColonIndex = trimmed.lastIndexOf(':');
         if (lastColonIndex == -1) {
             // 没有端口号，直接检查是否需要包裹
-            return isIPv6Address(serverAddr) ? "[" + serverAddr + "]" : serverAddr;
+            return isIPv6Address(trimmed) ? "[" + trimmed + "]" : trimmed;
         }
-        
-        String host = serverAddr.substring(0, lastColonIndex);
-        String port = serverAddr.substring(lastColonIndex);
-        
+
+        String host = trimmed.substring(0, lastColonIndex);
+        String port = trimmed.substring(lastColonIndex);
+
         // 检查主机部分是否为IPv6地址
         if (isIPv6Address(host)) {
             return "[" + host + "]" + port;
         }
-        
-        return serverAddr;
+
+        return trimmed;
     }
 
     /**

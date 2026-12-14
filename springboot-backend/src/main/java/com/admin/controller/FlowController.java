@@ -65,6 +65,9 @@ public class FlowController extends BaseController {
     @Resource
     CheckGostConfigAsync checkGostConfigAsync;
 
+    @Resource
+    com.admin.service.FlowStatsService flowStatsService;
+
     /**
      * 加密消息包装器
      */
@@ -138,8 +141,9 @@ public class FlowController extends BaseController {
     @RequestMapping("/upload")
     @LogAnnotation
     public String uploadFlowData(@RequestBody String rawData, String secret) {
-        // 1. 验证节点权限
-        if (!isValidNode(secret)) {
+        // 1. 验证节点权限并获取节点ID
+        Node node = nodeService.getOne(new QueryWrapper<Node>().eq("secret", secret).last("LIMIT 1"));
+        if (node == null) {
             return SUCCESS_RESPONSE;
         }
 
@@ -158,7 +162,7 @@ public class FlowController extends BaseController {
         // 记录日志
         log.info("节点上报流量数据{}", flowDataList);
         // 4. 处理流量数据
-        return processFlowData(flowDataList);
+        return processFlowData(flowDataList, node.getId());
     }
 
     /**
@@ -215,7 +219,7 @@ public class FlowController extends BaseController {
     /**
      * 处理流量数据的核心逻辑
      */
-    private String processFlowData(FlowDto flowDataList) {
+    private String processFlowData(FlowDto flowDataList, Long nodeId) {
         String[] serviceIds = parseServiceName(flowDataList.getN());
         if (serviceIds.length < 3) {
             return SUCCESS_RESPONSE;
@@ -236,6 +240,11 @@ public class FlowController extends BaseController {
         updateForwardFlow(forwardId, flowStats);
         updateUserFlow(userId, flowStats);
         updateUserTunnelFlow(userTunnelId, flowStats);
+        try {
+            long uid = Long.parseLong(userId);
+            flowStatsService.recordFlow(nodeId, uid, flowStats.getD(), flowStats.getU());
+        } catch (NumberFormatException ignored) {
+        }
 
         // 7. 检查和服务暂停操作
         String name = buildServiceName(forwardId, userId, userTunnelId);

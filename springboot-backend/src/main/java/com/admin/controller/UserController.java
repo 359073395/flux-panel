@@ -5,6 +5,7 @@ import com.admin.common.aop.LogAnnotation;
 import com.admin.common.annotation.RequireRole;
 import com.admin.common.dto.*;
 import com.admin.common.lang.R;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
@@ -59,10 +60,19 @@ public class UserController extends BaseController {
         return userService.deleteUser(id);
     }
 
+    @Autowired
+    private com.admin.service.FlowStatsService flowStatsService;
+
     @LogAnnotation
     @PostMapping("/package")
     public R getUserPackageInfo() {
         return userService.getUserPackageInfo();
+    }
+
+    @LogAnnotation
+    @PostMapping("/flow-stats")
+    public R getFlowStats(@RequestBody(required = false) Map<String, Object> params) {
+        return flowStatsService.queryFlowStats(params);
     }
 
     @LogAnnotation

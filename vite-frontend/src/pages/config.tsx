@@ -47,8 +47,8 @@ const CONFIG_ITEMS: ConfigItem[] = [
   {
     key: 'ip',
     label: '面板后端地址',
-    placeholder: '请输入面板后端IP:PORT',
-    description: '格式“ip:port”,用于对接节点时使用,ip是你安装面板服务器的公网ip,端口是安装脚本内输入的后端端口。不要套CDN,不支持https,通讯数据有加密',
+    placeholder: '如 panel.example.com:6365、https://panel.example.com 或 IP:PORT',
+    description: '用于中转节点对接面板。支持：① 域名:后端端口（DNS直连，兼容所有旧版节点）；② https://你的域名（走443加密回连，支持反代/CDN，需节点端更新至最新版）；③ 传统 公网IP:后端端口。通讯数据已内置 AES 加密。',
     type: 'input'
   },
   {

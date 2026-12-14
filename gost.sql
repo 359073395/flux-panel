@@ -303,6 +303,23 @@ ALTER TABLE `user_tunnel`
 --
 ALTER TABLE `vite_config`
   MODIFY `id` int(10) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
+
+CREATE TABLE IF NOT EXISTS `flow_hourly_stats` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `stat_date` varchar(10) NOT NULL,
+  `stat_month` varchar(7) NOT NULL,
+  `stat_hour` int(4) NOT NULL,
+  `node_id` bigint(20) NOT NULL,
+  `user_id` bigint(20) NOT NULL,
+  `in_flow` bigint(20) NOT NULL DEFAULT '0',
+  `out_flow` bigint(20) NOT NULL DEFAULT '0',
+  `total_flow` bigint(20) NOT NULL DEFAULT '0',
+  `updated_time` bigint(20) NOT NULL DEFAULT '0',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_date_hour_node_user` (`stat_date`,`stat_hour`,`node_id`,`user_id`),
+  KEY `idx_month_node_user` (`stat_month`,`node_id`,`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 COMMIT;
 
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;

@@ -3,10 +3,10 @@ import { Button } from "@heroui/button";
 import { Modal, ModalContent, ModalHeader, ModalBody } from "@heroui/modal";
 import { useState, useEffect } from "react";
 import toast from 'react-hot-toast';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 
 
-import { getUserPackageInfo } from "@/api";
+import { getUserPackageInfo, getFlowStats } from "@/api";
 import { copyTextToClipboard } from "@/utils/clipboard";
 import { buildEntryProxyUrl, formatHostPort, formatProxyDisplay, getInProtocolLabel, toEditableProxyLine } from "@/utils/proxy";
 
@@ -63,6 +63,39 @@ interface StatisticsFlow {
   time: string;
 }
 
+interface FlowStatPoint {
+  key: string;
+  label: string;
+  inFlow: number;
+  outFlow: number;
+  totalFlow: number;
+}
+
+interface NodeFlowBreakdown {
+  nodeId: number;
+  nodeName: string;
+  status: number;
+  inFlow: number;
+  outFlow: number;
+  totalFlow: number;
+}
+
+interface NodeOption {
+  id: number;
+  name: string;
+  status: number;
+}
+
+const getTodayDateStr = (): string => {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const getCurrentMonthStr = (): string => getTodayDateStr().slice(0, 7);
+
 export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [userInfo, setUserInfo] = useState<UserInfo>({} as UserInfo);
@@ -70,6 +103,16 @@ export default function DashboardPage() {
   const [forwardList, setForwardList] = useState<Forward[]>([]);
   const [statisticsFlows, setStatisticsFlows] = useState<StatisticsFlow[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
+
+  const [statsMode, setStatsMode] = useState<'24h' | 'day' | 'month'>('month');
+  const [selectedDate, setSelectedDate] = useState<string>(getTodayDateStr());
+  const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentMonthStr());
+  const [selectedNodeId, setSelectedNodeId] = useState<string>('');
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [statsPoints, setStatsPoints] = useState<FlowStatPoint[]>([]);
+  const [nodeBreakdown, setNodeBreakdown] = useState<NodeFlowBreakdown[]>([]);
+  const [nodeOptions, setNodeOptions] = useState<NodeOption[]>([]);
+  const [periodSummary, setPeriodSummary] = useState({ totalInFlow: 0, totalOutFlow: 0, totalFlow: 0 });
   
   const [addressModalOpen, setAddressModalOpen] = useState(false);
   const [addressModalTitle, setAddressModalTitle] = useState('');
@@ -180,6 +223,42 @@ export default function DashboardPage() {
     loadPackageData();
     localStorage.setItem('e', '/dashboard');
   }, []);
+
+  useEffect(() => {
+    if (statsMode === '24h') return;
+    let cancelled = false;
+    const loadStats = async () => {
+      setStatsLoading(true);
+      try {
+        const res = await getFlowStats({
+          mode: statsMode,
+          date: selectedDate,
+          month: selectedMonth,
+          nodeId: selectedNodeId ? Number(selectedNodeId) : null,
+        });
+        if (!cancelled && res.code === 0 && res.data) {
+          setStatsPoints(res.data.points || []);
+          setNodeBreakdown(res.data.nodeBreakdown || []);
+          setNodeOptions(res.data.nodes || []);
+          setPeriodSummary({
+            totalInFlow: res.data.totalInFlow || 0,
+            totalOutFlow: res.data.totalOutFlow || 0,
+            totalFlow: res.data.totalFlow || 0,
+          });
+        }
+      } catch (error) {
+        if (!cancelled) {
+          console.error('获取历史流量统计失败:', error);
+        }
+      } finally {
+        if (!cancelled) setStatsLoading(false);
+      }
+    };
+    loadStats();
+    return () => {
+      cancelled = true;
+    };
+  }, [statsMode, selectedDate, selectedMonth, selectedNodeId]);
 
   const loadPackageData = async () => {
     setLoading(true);
@@ -663,77 +742,294 @@ export default function DashboardPage() {
            </Card>
          </div>
 
-         {/* 24小时流量统计图表 */}
+         {/* 流量统计（支持最近24小时 / 按天 / 按月 / 按服务器筛选） */}
          <Card className="mb-6 lg:mb-8 border border-gray-200 dark:border-default-200 shadow-md">
            <CardHeader className="pb-3">
-             <div className="flex items-center gap-2">
-               <svg className="w-5 h-5 text-primary" fill="currentColor" viewBox="0 0 20 20">
-                 <path d="M2 10a8 8 0 018-8v8h8a8 8 0 11-16 0z" />
-                 <path d="M12 2.252A8.014 8.014 0 0117.748 8H12V2.252z" />
-               </svg>
-               <h2 className="text-lg lg:text-xl font-semibold text-foreground">24小时流量统计</h2>
+             <div className="w-full flex flex-col gap-3">
+               <div className="flex flex-wrap items-center justify-between gap-3">
+                 <div className="flex items-center gap-2">
+                   <svg className="w-5 h-5 text-primary" fill="currentColor" viewBox="0 0 20 20">
+                     <path d="M2 10a8 8 0 018-8v8h8a8 8 0 11-16 0z" />
+                     <path d="M12 2.252A8.014 8.014 0 0117.748 8H12V2.252z" />
+                   </svg>
+                   <h2 className="text-lg lg:text-xl font-semibold text-foreground">
+                     {statsMode === '24h' ? '24小时流量统计' : statsMode === 'day' ? `单日流量统计 (${selectedDate})` : `月度流量统计 (${selectedMonth})`}
+                   </h2>
+                 </div>
+
+                 <div className="flex flex-wrap items-center gap-2">
+                   <div className="inline-flex rounded-lg bg-default-100 p-0.5 border border-default-200">
+                     {([
+                       { key: 'month', label: '按月查看' },
+                       { key: 'day', label: '按天查看' },
+                       { key: '24h', label: '最近24小时' },
+                     ] as const).map((tab) => (
+                       <button
+                         key={tab.key}
+                         type="button"
+                         onClick={() => setStatsMode(tab.key)}
+                         className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
+                           statsMode === tab.key
+                             ? 'bg-primary text-white font-medium shadow-sm'
+                             : 'text-default-600 hover:text-foreground'
+                         }`}
+                       >
+                         {tab.label}
+                       </button>
+                     ))}
+                   </div>
+
+                   {statsMode === 'day' && (
+                     <input
+                       type="date"
+                       value={selectedDate}
+                       onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
+                       className="px-2.5 py-1 text-xs rounded-lg border border-default-300 bg-background text-foreground"
+                     />
+                   )}
+                   {statsMode === 'month' && (
+                     <input
+                       type="month"
+                       value={selectedMonth}
+                       onChange={(e) => e.target.value && setSelectedMonth(e.target.value)}
+                       className="px-2.5 py-1 text-xs rounded-lg border border-default-300 bg-background text-foreground"
+                     />
+                   )}
+                   {statsMode !== '24h' && (
+                     <select
+                       value={selectedNodeId}
+                       onChange={(e) => setSelectedNodeId(e.target.value)}
+                       className="px-2.5 py-1 text-xs rounded-lg border border-default-300 bg-background text-foreground max-w-[180px]"
+                     >
+                       <option value="">全部服务器 ({nodeOptions.length})</option>
+                       {nodeOptions.map((n) => (
+                         <option key={n.id} value={String(n.id)}>
+                           {n.name}
+                         </option>
+                       ))}
+                     </select>
+                   )}
+                 </div>
+               </div>
+
+               {statsMode !== '24h' && (
+                 <div className="flex flex-wrap items-center gap-2 text-xs">
+                   <span className="px-2.5 py-1 rounded-md bg-primary-50 dark:bg-primary-900/20 text-primary font-medium">
+                     所选周期总流量: {formatFlow(periodSummary.totalFlow)}
+                   </span>
+                   <span className="px-2.5 py-1 rounded-md bg-default-100 text-default-700">
+                     入站(D): {formatFlow(periodSummary.totalInFlow)}
+                   </span>
+                   <span className="px-2.5 py-1 rounded-md bg-default-100 text-default-700">
+                     出站(U): {formatFlow(periodSummary.totalOutFlow)}
+                   </span>
+                   {selectedNodeId && (
+                     <button
+                       type="button"
+                       onClick={() => setSelectedNodeId('')}
+                       className="px-2 py-1 rounded-md text-xs text-primary hover:underline"
+                     >
+                       查看全部服务器
+                     </button>
+                   )}
+                 </div>
+               )}
              </div>
            </CardHeader>
            <CardBody className="pt-0">
-             {statisticsFlows.length === 0 ? (
-               <div className="text-center py-12">
-                 <svg className="w-12 h-12 text-default-400 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-                 </svg>
-                 <p className="text-default-500">暂无流量统计数据</p>
-               </div>
+             {statsMode === '24h' ? (
+               statisticsFlows.length === 0 ? (
+                 <div className="text-center py-12">
+                   <svg className="w-12 h-12 text-default-400 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                   </svg>
+                   <p className="text-default-500">暂无流量统计数据</p>
+                 </div>
+               ) : (
+                 <div className="h-64 lg:h-80 w-full">
+                   <ResponsiveContainer width="100%" height="100%">
+                     <LineChart data={processFlowChartData()}>
+                       <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
+                       <XAxis
+                         dataKey="time"
+                         tick={{ fontSize: 12 }}
+                         tickLine={false}
+                         axisLine={{ stroke: '#e5e7eb', strokeWidth: 1 }}
+                       />
+                       <YAxis
+                         tick={{ fontSize: 12 }}
+                         tickLine={false}
+                         axisLine={{ stroke: '#e5e7eb', strokeWidth: 1 }}
+                         tickFormatter={(value) => {
+                           if (value === 0) return '0';
+                           if (value < 1024) return `${value}B`;
+                           if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)}K`;
+                           if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)}M`;
+                           return `${(value / (1024 * 1024 * 1024)).toFixed(1)}G`;
+                         }}
+                       />
+                       <Tooltip
+                         content={({ active, payload, label }) => {
+                           if (active && payload && payload.length) {
+                             return (
+                               <div className="bg-white dark:bg-default-100 border border-default-200 rounded-lg shadow-lg p-3">
+                                 <p className="font-medium text-foreground">{`时间: ${label}`}</p>
+                                 <p className="text-primary">
+                                   {`流量: ${formatFlow(payload[0]?.value as number || 0)}`}
+                                 </p>
+                               </div>
+                             );
+                           }
+                           return null;
+                         }}
+                       />
+                       <Line
+                         type="monotone"
+                         dataKey="flow"
+                         stroke="#8b5cf6"
+                         strokeWidth={3}
+                         dot={false}
+                         activeDot={{ r: 4, stroke: '#8b5cf6', strokeWidth: 2, fill: '#fff' }}
+                       />
+                     </LineChart>
+                   </ResponsiveContainer>
+                 </div>
+               )
              ) : (
-               <div className="space-y-4">
-
-                                    {/* 流量趋势图 */}
-                   <div className="h-64 lg:h-80 w-full">
+               <div className="space-y-5">
+                 <div className="h-64 lg:h-72 w-full">
+                   {statsLoading ? (
+                     <div className="h-full flex items-center justify-center text-sm text-default-500">
+                       加载统计数据中...
+                     </div>
+                   ) : (
                      <ResponsiveContainer width="100%" height="100%">
-                       <LineChart data={processFlowChartData()}>
-                         <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
-                         <XAxis 
-                           dataKey="time" 
-                           tick={{ fontSize: 12 }}
-                           tickLine={false}
-                           axisLine={{ stroke: '#e5e7eb', strokeWidth: 1 }}
-                         />
-                         <YAxis 
-                           tick={{ fontSize: 12 }}
-                           tickLine={false}
-                           axisLine={{ stroke: '#e5e7eb', strokeWidth: 1 }}
-                           tickFormatter={(value) => {
-                             if (value === 0) return '0';
-                             if (value < 1024) return `${value}B`;
-                             if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)}K`;
-                             if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)}M`;
-                             return `${(value / (1024 * 1024 * 1024)).toFixed(1)}G`;
-                           }}
-                         />
-                         <Tooltip 
-                           content={({ active, payload, label }) => {
-                             if (active && payload && payload.length) {
-                               return (
-                                 <div className="bg-white dark:bg-default-100 border border-default-200 rounded-lg shadow-lg p-3">
-                                   <p className="font-medium text-foreground">{`时间: ${label}`}</p>
-                                   <p className="text-primary">
-                                     {`流量: ${formatFlow(payload[0]?.value as number || 0)}`}
-                                   </p>
-                                 </div>
-                               );
-                             }
-                             return null;
-                           }}
-                         />
-                         <Line
-                           type="monotone"
-                           dataKey="flow"
-                           stroke="#8b5cf6"
-                           strokeWidth={3}
-                           dot={false}
-                           activeDot={{ r: 4, stroke: '#8b5cf6', strokeWidth: 2, fill: '#fff' }}
-                         />
-                       </LineChart>
+                       {statsMode === 'month' ? (
+                         <BarChart data={statsPoints}>
+                           <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
+                           <XAxis
+                             dataKey="label"
+                             tick={{ fontSize: 11 }}
+                             tickLine={false}
+                             axisLine={{ stroke: '#e5e7eb', strokeWidth: 1 }}
+                           />
+                           <YAxis
+                             tick={{ fontSize: 12 }}
+                             tickLine={false}
+                             axisLine={{ stroke: '#e5e7eb', strokeWidth: 1 }}
+                             tickFormatter={(value) => {
+                               if (value === 0) return '0';
+                               if (value < 1024) return `${value}B`;
+                               if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)}K`;
+                               if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)}M`;
+                               return `${(value / (1024 * 1024 * 1024)).toFixed(1)}G`;
+                             }}
+                           />
+                           <Tooltip
+                             content={({ active, payload }) => {
+                               if (active && payload && payload.length) {
+                                 const item = payload[0]?.payload as FlowStatPoint;
+                                 return (
+                                   <div className="bg-white dark:bg-default-100 border border-default-200 rounded-lg shadow-lg p-3 text-xs space-y-1">
+                                     <p className="font-semibold text-foreground">{item.key}</p>
+                                     <p className="text-primary">总流量: {formatFlow(item.totalFlow)}</p>
+                                     <p className="text-default-600">入站(D): {formatFlow(item.inFlow)}</p>
+                                     <p className="text-default-600">出站(U): {formatFlow(item.outFlow)}</p>
+                                   </div>
+                                 );
+                               }
+                               return null;
+                             }}
+                           />
+                           <Bar dataKey="totalFlow" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
+                         </BarChart>
+                       ) : (
+                         <LineChart data={statsPoints}>
+                           <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
+                           <XAxis
+                             dataKey="label"
+                             tick={{ fontSize: 12 }}
+                             tickLine={false}
+                             axisLine={{ stroke: '#e5e7eb', strokeWidth: 1 }}
+                           />
+                           <YAxis
+                             tick={{ fontSize: 12 }}
+                             tickLine={false}
+                             axisLine={{ stroke: '#e5e7eb', strokeWidth: 1 }}
+                             tickFormatter={(value) => {
+                               if (value === 0) return '0';
+                               if (value < 1024) return `${value}B`;
+                               if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)}K`;
+                               if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)}M`;
+                               return `${(value / (1024 * 1024 * 1024)).toFixed(1)}G`;
+                             }}
+                           />
+                           <Tooltip
+                             content={({ active, payload }) => {
+                               if (active && payload && payload.length) {
+                                 const item = payload[0]?.payload as FlowStatPoint;
+                                 return (
+                                   <div className="bg-white dark:bg-default-100 border border-default-200 rounded-lg shadow-lg p-3 text-xs space-y-1">
+                                     <p className="font-semibold text-foreground">{selectedDate} {item.label}</p>
+                                     <p className="text-primary">总流量: {formatFlow(item.totalFlow)}</p>
+                                     <p className="text-default-600">入站(D): {formatFlow(item.inFlow)}</p>
+                                     <p className="text-default-600">出站(U): {formatFlow(item.outFlow)}</p>
+                                   </div>
+                                 );
+                               }
+                               return null;
+                             }}
+                           />
+                           <Line
+                             type="monotone"
+                             dataKey="totalFlow"
+                             stroke="#8b5cf6"
+                             strokeWidth={3}
+                             dot={false}
+                             activeDot={{ r: 4, stroke: '#8b5cf6', strokeWidth: 2, fill: '#fff' }}
+                           />
+                         </LineChart>
+                       )}
                      </ResponsiveContainer>
+                   )}
+                 </div>
+
+                 {nodeBreakdown.length > 0 && (
+                   <div>
+                     <div className="flex items-center justify-between mb-2">
+                       <h3 className="text-sm font-semibold text-foreground">
+                         各服务器流量明细（{statsMode === 'day' ? selectedDate : selectedMonth}）
+                       </h3>
+                       <span className="text-xs text-default-500">点击服务器行可单独筛选图表（升级后开始按小时/天精准累积）</span>
+                     </div>
+                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                       {nodeBreakdown.map((nb) => {
+                         const active = selectedNodeId === String(nb.nodeId);
+                         return (
+                           <button
+                             key={nb.nodeId}
+                             type="button"
+                             onClick={() => setSelectedNodeId(active ? '' : String(nb.nodeId))}
+                             className={`text-left p-3 rounded-lg border transition-colors ${
+                               active
+                                 ? 'border-primary bg-primary-50/60 dark:bg-primary-900/20'
+                                 : 'border-default-200 hover:border-default-300 bg-default-50/50'
+                             }`}
+                           >
+                             <div className="flex items-center justify-between gap-2 mb-1">
+                               <span className="text-sm font-medium text-foreground truncate">{nb.nodeName}</span>
+                               <span className="text-xs font-semibold text-primary shrink-0">{formatFlow(nb.totalFlow)}</span>
+                             </div>
+                             <div className="flex items-center justify-between text-[11px] text-default-500">
+                               <span>入: {formatFlow(nb.inFlow)}</span>
+                               <span>出: {formatFlow(nb.outFlow)}</span>
+                             </div>
+                           </button>
+                         );
+                       })}
+                     </div>
                    </div>
+                 )}
                </div>
              )}
            </CardBody>

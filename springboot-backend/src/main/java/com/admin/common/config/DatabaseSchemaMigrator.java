@@ -31,6 +31,31 @@ public class DatabaseSchemaMigrator implements ApplicationRunner {
                 "ALTER TABLE `forward` ADD COLUMN `in_user` VARCHAR(100) DEFAULT NULL COMMENT '入口代理用户名'");
         ensureColumn("forward", "in_pass",
                 "ALTER TABLE `forward` ADD COLUMN `in_pass` VARCHAR(100) DEFAULT NULL COMMENT '入口代理密码'");
+        ensureFlowHourlyStatsTable();
+    }
+
+    private void ensureFlowHourlyStatsTable() {
+        try {
+            jdbcTemplate.execute(
+                    "CREATE TABLE IF NOT EXISTS `flow_hourly_stats` (" +
+                            "  `id` BIGINT(20) NOT NULL AUTO_INCREMENT," +
+                            "  `stat_date` VARCHAR(10) NOT NULL COMMENT 'yyyy-MM-dd'," +
+                            "  `stat_month` VARCHAR(7) NOT NULL COMMENT 'yyyy-MM'," +
+                            "  `stat_hour` INT(4) NOT NULL COMMENT '0-23'," +
+                            "  `node_id` BIGINT(20) NOT NULL," +
+                            "  `user_id` BIGINT(20) NOT NULL," +
+                            "  `in_flow` BIGINT(20) NOT NULL DEFAULT 0," +
+                            "  `out_flow` BIGINT(20) NOT NULL DEFAULT 0," +
+                            "  `total_flow` BIGINT(20) NOT NULL DEFAULT 0," +
+                            "  `updated_time` BIGINT(20) NOT NULL DEFAULT 0," +
+                            "  PRIMARY KEY (`id`)," +
+                            "  UNIQUE KEY `uk_date_hour_node_user` (`stat_date`, `stat_hour`, `node_id`, `user_id`)," +
+                            "  KEY `idx_month_node_user` (`stat_month`, `node_id`, `user_id`)" +
+                            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+            );
+        } catch (Exception e) {
+            log.warn("自动创建 flow_hourly_stats 表失败: {}", e.getMessage());
+        }
     }
 
     private void ensureColumn(String tableName, String columnName, String alterSql) {

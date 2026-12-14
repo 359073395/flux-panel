@@ -26,9 +26,34 @@ type TrafficReportItem struct {
 	D int64  `json:"d"` // 下行流量（down缩写）
 }
 
+// BuildPanelURLs normalizes a panel address into HTTP/HTTPS and WS/WSS base URLs.
+// Supports https://domain, wss://domain, http://domain:port, ws://domain:port, or bare host:port.
+func BuildPanelURLs(addr string) (httpBase string, wsBase string) {
+	trimmed := strings.TrimSpace(addr)
+	trimmed = strings.TrimRight(trimmed, "/")
+	lower := strings.ToLower(trimmed)
+	switch {
+	case strings.HasPrefix(lower, "https://"):
+		hostPart := trimmed[len("https://"):]
+		return "https://" + hostPart, "wss://" + hostPart
+	case strings.HasPrefix(lower, "wss://"):
+		hostPart := trimmed[len("wss://"):]
+		return "https://" + hostPart, "wss://" + hostPart
+	case strings.HasPrefix(lower, "http://"):
+		hostPart := trimmed[len("http://"):]
+		return "http://" + hostPart, "ws://" + hostPart
+	case strings.HasPrefix(lower, "ws://"):
+		hostPart := trimmed[len("ws://"):]
+		return "http://" + hostPart, "ws://" + hostPart
+	default:
+		return "http://" + trimmed, "ws://" + trimmed
+	}
+}
+
 func SetHTTPReportURL(addr string, secret string) {
-	httpReportURL = "http://" + addr + "/flow/upload?secret=" + secret
-	configReportURL = "http://" + addr + "/flow/config?secret=" + secret
+	httpBase, _ := BuildPanelURLs(addr)
+	httpReportURL = httpBase + "/flow/upload?secret=" + secret
+	configReportURL = httpBase + "/flow/config?secret=" + secret
 
 	// 创建 AES 加密器
 	var err error

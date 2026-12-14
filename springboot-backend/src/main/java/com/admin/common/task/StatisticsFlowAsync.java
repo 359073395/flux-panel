@@ -36,9 +36,9 @@ public class StatisticsFlowAsync {
         String hourString = currentHour.format(DateTimeFormatter.ofPattern("HH:mm"));
         long time = new Date().getTime();
 
-        // 删除48小时前的数据
+        // 保留最近90天的每小时统计快照
         long nowMs = new Date().getTime();
-        long cutoffMs = nowMs - 48L * 60 * 60 * 1000;
+        long cutoffMs = nowMs - 90L * 24 * 60 * 60 * 1000;
         statisticsFlowService.remove(
                 new LambdaQueryWrapper<StatisticsFlow>()
                         .lt(StatisticsFlow::getCreatedTime, cutoffMs)
