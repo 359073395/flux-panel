@@ -1,8 +1,13 @@
 package com.admin.entity;
 
+import java.io.Serializable;
+import java.util.List;
+
+import com.admin.common.dto.ForwardPortDto;
 import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.TableField;
-import java.io.Serializable;
+import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -16,6 +21,7 @@ import lombok.EqualsAndHashCode;
  */
 @Data
 @EqualsAndHashCode(callSuper = false)
+@TableName(autoResultMap = true)
 public class Forward extends BaseEntity{
 
     private static final long serialVersionUID = 1L;
@@ -28,14 +34,7 @@ public class Forward extends BaseEntity{
 
     private Integer tunnelId;
 
-    private Integer inPort;
-
-    private Integer outPort;
-
     private String remoteAddr;
-
-    @TableField(updateStrategy = FieldStrategy.IGNORED)
-    private String interfaceName;
 
     private String strategy;
 
@@ -60,5 +59,4 @@ public class Forward extends BaseEntity{
     private Long outFlow;
 
     private Integer inx;
-
 }

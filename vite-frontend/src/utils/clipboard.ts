@@ -2,15 +2,15 @@
  * Copies text to clipboard reliably in both HTTPS (navigator.clipboard)
  * and plain HTTP / HeroUI modal environments (textarea + execCommand fallback).
  */
-export async function copyTextToClipboard(text: string): Promise<void> {
+export async function copyTextToClipboard(text: string): Promise<boolean> {
   if (!text) {
-    throw new Error('复制内容为空');
+    return false;
   }
 
   if (typeof window !== 'undefined' && window.isSecureContext && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
-      return;
+      return true;
     } catch {
       // Fall through to execCommand fallback
     }
@@ -38,6 +38,8 @@ export async function copyTextToClipboard(text: string): Promise<void> {
     textarea.select();
     textarea.setSelectionRange(0, textarea.value.length);
     copied = document.execCommand('copy');
+  } catch {
+    copied = false;
   } finally {
     container.removeChild(textarea);
     if (activeElement && typeof activeElement.focus === 'function') {
@@ -49,7 +51,5 @@ export async function copyTextToClipboard(text: string): Promise<void> {
     }
   }
 
-  if (!copied) {
-    throw new Error('浏览器拒绝了剪贴板写入');
-  }
+  return copied;
 }

@@ -9,6 +9,7 @@ import { Switch } from "@heroui/switch";
 import { Spinner } from "@heroui/spinner";
 import { Alert } from "@heroui/alert";
 import { Progress } from "@heroui/progress";
+import { Accordion, AccordionItem } from "@heroui/accordion";
 import toast from 'react-hot-toast';
 import axios from 'axios';
 
@@ -27,8 +28,9 @@ interface Node {
   name: string;
   ip: string;
   serverIp: string;
-  portSta: number;
-  portEnd: number;
+  port: string;
+  tcpListenAddr?: string;
+  udpListenAddr?: string;
   version?: string;
   http?: number; // 0 关 1 开
   tls?: number;  // 0 关 1 开
@@ -50,10 +52,11 @@ interface Node {
 interface NodeForm {
   id: number | null;
   name: string;
-  ipString: string;
   serverIp: string;
-  portSta: number;
-  portEnd: number;
+  port: string;
+  tcpListenAddr: string;
+  udpListenAddr: string;
+  interfaceName: string;
   http: number; // 0 关 1 开
   tls: number;  // 0 关 1 开
   socks: number; // 0 关 1 开
@@ -74,10 +77,11 @@ export default function NodePage() {
   const [form, setForm] = useState<NodeForm>({
     id: null,
     name: '',
-    ipString: '',
     serverIp: '',
-    portSta: 1000,
-    portEnd: 65535,
+    port: '1000-65535',
+    tcpListenAddr: '[::]',
+    udpListenAddr: '[::]',
+    interfaceName: '',
     http: 0,
     tls: 0,
     socks: 0
@@ -363,6 +367,57 @@ export default function NodePage() {
     return domainRegex.test(trimmedIp) || singleLabelDomain.test(trimmedIp);
   };
 
+  // 验证端口格式：支持 80,443,100-600
+  const validatePort = (portStr: string): { valid: boolean; error?: string } => {
+    if (!portStr || !portStr.trim()) {
+      return { valid: false, error: '请输入端口' };
+    }
+
+    const trimmed = portStr.trim();
+    const parts = trimmed.split(',').map(p => p.trim()).filter(p => p);
+    
+    if (parts.length === 0) {
+      return { valid: false, error: '请输入有效的端口' };
+    }
+
+    for (const part of parts) {
+      // 检查是否是端口范围 (如 100-600)
+      if (part.includes('-')) {
+        const range = part.split('-').map(p => p.trim());
+        if (range.length !== 2) {
+          return { valid: false, error: `端口范围格式错误: ${part}` };
+        }
+        
+        const start = parseInt(range[0]);
+        const end = parseInt(range[1]);
+        
+        if (isNaN(start) || isNaN(end)) {
+          return { valid: false, error: `端口必须是数字: ${part}` };
+        }
+        
+        if (start < 1 || start > 65535 || end < 1 || end > 65535) {
+          return { valid: false, error: `端口范围必须在 1-65535 之间: ${part}` };
+        }
+        
+        if (start >= end) {
+          return { valid: false, error: `起始端口必须小于结束端口: ${part}` };
+        }
+      } else {
+        // 单个端口
+        const port = parseInt(part);
+        if (isNaN(port)) {
+          return { valid: false, error: `端口必须是数字: ${part}` };
+        }
+        
+        if (port < 1 || port > 65535) {
+          return { valid: false, error: `端口必须在 1-65535 之间: ${part}` };
+        }
+      }
+    }
+
+    return { valid: true };
+  };
+
   // 表单验证
   const validateForm = (): boolean => {
     const newErrors: Record<string, string> = {};
@@ -375,36 +430,15 @@ export default function NodePage() {
       newErrors.name = '节点名称长度不能超过50位';
     }
     
-    if (!form.ipString.trim()) {
-      newErrors.ipString = '请输入入口IP地址';
-    } else {
-      const ips = form.ipString.split('\n').map(ip => ip.trim()).filter(ip => ip);
-      if (ips.length === 0) {
-        newErrors.ipString = '请输入至少一个有效IP地址';
-      } else {
-        for (let i = 0; i < ips.length; i++) {
-          if (!validateIp(ips[i])) {
-            newErrors.ipString = `第${i + 1}行IP地址格式错误: ${ips[i]}`;
-            break;
-          }
-        }
-      }
-    }
-    
     if (!form.serverIp.trim()) {
       newErrors.serverIp = '请输入服务器IP地址';
     } else if (!validateIp(form.serverIp.trim())) {
       newErrors.serverIp = '请输入有效的IPv4、IPv6地址或域名';
     }
     
-    if (!form.portSta || form.portSta < 1 || form.portSta > 65535) {
-      newErrors.portSta = '端口范围必须在1-65535之间';
-    }
-    
-    if (!form.portEnd || form.portEnd < 1 || form.portEnd > 65535) {
-      newErrors.portEnd = '端口范围必须在1-65535之间';
-    } else if (form.portEnd < form.portSta) {
-      newErrors.portEnd = '结束端口不能小于起始端口';
+    const portValidation = validatePort(form.port);
+    if (!portValidation.valid) {
+      newErrors.port = portValidation.error || '端口格式错误';
     }
     
     setErrors(newErrors);
@@ -428,10 +462,11 @@ export default function NodePage() {
     setForm({
       id: node.id,
       name: node.name,
-      ipString: node.ip ? node.ip.split(',').map(ip => ip.trim()).join('\n') : '',
       serverIp: node.serverIp || '',
-      portSta: node.portSta,
-      portEnd: node.portEnd,
+      port: node.port || '1000-65535',
+      tcpListenAddr: node.tcpListenAddr || '[::]',
+      udpListenAddr: node.udpListenAddr || '[::]',
+      interfaceName: (node as any).interfaceName || '',
       http: typeof node.http === 'number' ? node.http : 1,
       tls: typeof node.tls === 'number' ? node.tls : 1,
       socks: typeof node.socks === 'number' ? node.socks : 1
@@ -478,10 +513,10 @@ export default function NodePage() {
     try {
       const res = await getNodeInstallCommand(node.id);
       if (res.code === 0 && res.data) {
-        try {
-          await copyTextToClipboard(res.data);
+        const ok = await copyTextToClipboard(res.data);
+        if (ok) {
           toast.success('安装命令已复制到剪贴板');
-        } catch (copyError) {
+        } else {
           // 复制失败，显示安装命令模态框
           setInstallCommand(res.data);
           setCurrentNodeName(node.name);
@@ -501,11 +536,11 @@ export default function NodePage() {
 
   // 手动复制安装命令
   const handleManualCopy = async () => {
-    try {
-      await copyTextToClipboard(installCommand);
+    const ok = await copyTextToClipboard(installCommand);
+    if (ok) {
       toast.success('安装命令已复制到剪贴板');
       setInstallCommandModal(false);
-    } catch (error) {
+    } else {
       toast.error('复制失败，请手动选择文本复制');
     }
   };
@@ -517,28 +552,9 @@ export default function NodePage() {
     setSubmitLoading(true);
     
     try {
-      const ipString = form.ipString
-        .split('\n')
-        .map(ip => ip.trim())
-        .filter(ip => ip)
-        .join(',');
-        
-      const submitData = {
-        ...form,
-        ip: ipString
-      };
-      delete (submitData as any).ipString;
-      
       const apiCall = isEdit ? updateNode : createNode;
-      const data = isEdit ? submitData : { 
-        name: form.name, 
-        ip: ipString,
-        serverIp: form.serverIp,
-        portSta: form.portSta,
-        portEnd: form.portEnd,
-        http: form.http,
-        tls: form.tls,
-        socks: form.socks
+      const data = { 
+        ...form
       };
       
       const res = await apiCall(data);
@@ -551,10 +567,11 @@ export default function NodePage() {
             n.id === form.id ? {
               ...n,
               name: form.name,
-              ip: ipString,
               serverIp: form.serverIp,
-              portSta: form.portSta,
-              portEnd: form.portEnd,
+              port: form.port,
+              tcpListenAddr: form.tcpListenAddr,
+              udpListenAddr: form.udpListenAddr,
+              interfaceName: form.interfaceName,
               http: form.http,
               tls: form.tls,
               socks: form.socks
@@ -578,10 +595,11 @@ export default function NodePage() {
     setForm({
       id: null,
       name: '',
-      ipString: '',
       serverIp: '',
-      portSta: 1000,
-      portEnd: 65535,
+      port: '1000-65535',
+      tcpListenAddr: '[::]',
+      udpListenAddr: '[::]',
+      interfaceName: '',
       http: 0,
       tls: 0,
       socks: 0
@@ -644,7 +662,6 @@ export default function NodePage() {
                   <div className="flex justify-between items-start w-full">
                     <div className="flex-1 min-w-0">
                       <h3 className="font-semibold text-foreground truncate text-sm">{node.name}</h3>
-                      <p className="text-xs text-default-500 truncate">{node.serverIp}</p>
                     </div>
                     <div className="flex items-center gap-1.5 ml-2">
                       <Chip 
@@ -663,24 +680,12 @@ export default function NodePage() {
                   {/* 基础信息 */}
                   <div className="space-y-2 mb-4">
                     <div className="flex justify-between items-center text-sm min-w-0">
-                      <span className="text-default-600 flex-shrink-0">入口IP</span>
+                      <span className="text-default-600 flex-shrink-0">IP</span>
                       <div className="text-right text-xs min-w-0 flex-1 ml-2">
-                        {node.ip ? (
-                          node.ip.split(',').length > 1 ? (
-                            <span className="font-mono truncate block" title={node.ip.split(',')[0].trim()}>
-                              {node.ip.split(',')[0].trim()} +{node.ip.split(',').length - 1}个
-                            </span>
-                          ) : (
-                            <span className="font-mono truncate block" title={node.ip.trim()}>
-                              {node.ip.trim()}
-                            </span>
-                          )
-                        ) : '-'}
+                      <span className="font-mono truncate block" title={node.serverIp.trim()}>
+                              {node.serverIp.trim()}
+                      </span>
                       </div>
-                    </div>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-default-600">端口</span>
-                      <span className="text-xs">{node.portSta}-{node.portEnd}</span>
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="text-default-600">版本</span>
@@ -858,131 +863,155 @@ export default function NodePage() {
                   variant="bordered"
                 />
 
-                <Textarea
-                  label="入口IP"
-                  placeholder="一行一个IP地址或域名，例如:&#10;192.168.1.100&#10;example.com"
-                  value={form.ipString}
-                  onChange={(e) => setForm(prev => ({ ...prev, ipString: e.target.value }))}
-                  isInvalid={!!errors.ipString}
-                  errorMessage={errors.ipString}
+                <Input
+                  label="可用端口"
+                  placeholder="例如: 80,443,1000-65535"
+                  value={form.port}
+                  onChange={(e) => setForm(prev => ({ ...prev, port: e.target.value }))}
+                  isInvalid={!!errors.port}
+                  errorMessage={errors.port}
                   variant="bordered"
-                  minRows={3}
-                  maxRows={5}
-                  description="支持多个IP，每行一个地址"
+                  description="支持单个端口(80)、多个端口(80,443)或端口范围(1000-65535)，多个可用逗号分隔"
+                  classNames={{
+                    input: "font-mono"
+                  }}
                 />
 
-                <div className="grid grid-cols-2 gap-4">
-                  <Input
-                    label="起始端口"
-                    type="number"
-                    placeholder="1000"
-                    value={form.portSta.toString()}
-                    onChange={(e) => setForm(prev => ({ ...prev, portSta: parseInt(e.target.value) || 1000 }))}
-                    isInvalid={!!errors.portSta}
-                    errorMessage={errors.portSta}
-                    variant="bordered"
-                    min={1}
-                    max={65535}
-                  />
+                {/* 高级配置 */}
+                <Accordion variant="bordered">
+                  <AccordionItem 
+                    key="advanced" 
+                    aria-label="高级配置"
+                    title="高级配置"
+                  >
+                    <div className="space-y-4 pb-2">
+                      <Input
+                        label="出口网卡名或IP"
+                        placeholder="请输入出口网卡名或IP"
+                        value={form.interfaceName}
+                        onChange={(e) => setForm(prev => ({ ...prev, interfaceName: e.target.value }))}
+                        isInvalid={!!errors.interfaceName}
+                        errorMessage={errors.interfaceName}
+                        variant="bordered"
+                        description="用于多IP服务器指定使用那个IP请求远程地址，不懂的默认为空就行"
+                      />
 
-                  <Input
-                    label="结束端口"
-                    type="number"
-                    placeholder="65535"
-                    value={form.portEnd.toString()}
-                    onChange={(e) => setForm(prev => ({ ...prev, portEnd: parseInt(e.target.value) || 65535 }))}
-                    isInvalid={!!errors.portEnd}
-                    errorMessage={errors.portEnd}
-                    variant="bordered"
-                    min={1}
-                    max={65535}
-                  />
-                </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <Input
+                          label="TCP监听地址"
+                          placeholder="请输入TCP监听地址"
+                          value={form.tcpListenAddr}
+                          onChange={(e) => setForm(prev => ({ ...prev, tcpListenAddr: e.target.value }))}
+                          isInvalid={!!errors.tcpListenAddr}
+                          errorMessage={errors.tcpListenAddr}
+                          variant="bordered"
+                          startContent={
+                            <div className="pointer-events-none flex items-center">
+                              <span className="text-default-400 text-small">TCP</span>
+                            </div>
+                          }
+                        />
 
-                {/* 屏蔽协议 */}
-                <div className="mt-1">
-                  <div className="text-sm font-medium text-default-700">屏蔽协议</div>
-                  <div className="text-xs text-default-500 mb-2">开启开关以屏蔽对应协议</div>
-                  {protocolDisabled && (
-                    <Alert
-                      color="warning"
-                      variant="flat"
-                      description={protocolDisabledReason || '等待节点上线后再设置'}
-                      className="mb-2"
-                    />
-                  )}
-                  <div className={`grid grid-cols-1 sm:grid-cols-3 gap-3 bg-default-50 dark:bg-default-100 p-3 rounded-md border border-default-200 dark:border-default-100/30 ${protocolDisabled ? 'opacity-70' : ''}`}>
-                    {/* HTTP tile */}
-                    <div className="px-3 py-3 rounded-lg bg-white dark:bg-default-50 border border-default-200 dark:border-default-100/30 hover:border-primary-200 transition-colors">
-                      <div className="flex items-center gap-2 mb-2">
-                        <svg className="w-4 h-4 text-default-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 10h20"/></svg>
-                        <div className="text-sm font-medium text-default-700">HTTP</div>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <div className="text-xs text-default-500">禁用/启用</div>
-                        <Switch
-                          size="sm"
-                          isSelected={form.http === 1}
-                          isDisabled={protocolDisabled}
-                          onValueChange={(v) => setForm(prev => ({ ...prev, http: v ? 1 : 0 }))}
+                        <Input
+                          label="UDP监听地址"
+                          placeholder="请输入UDP监听地址"
+                          value={form.udpListenAddr}
+                          onChange={(e) => setForm(prev => ({ ...prev, udpListenAddr: e.target.value }))}
+                          isInvalid={!!errors.udpListenAddr}
+                          errorMessage={errors.udpListenAddr}
+                          variant="bordered"
+                          startContent={
+                            <div className="pointer-events-none flex items-center">
+                              <span className="text-default-400 text-small">UDP</span>
+                            </div>
+                          }
                         />
                       </div>
-                      <div className="mt-1 text-xs text-default-400">{form.http === 1 ? '已开启' : '已关闭'}</div>
-                    </div>
+                      {/* 屏蔽协议 */}
+                      <div>
+                        <div className="text-sm font-medium text-default-700 mb-2">屏蔽协议</div>
+                        <div className="text-xs text-default-500 mb-2">开启开关以屏蔽对应协议</div>
+                        {protocolDisabled && (
+                          <Alert
+                            color="warning"
+                            variant="flat"
+                            description={protocolDisabledReason || '等待节点上线后再设置'}
+                            className="mb-2"
+                          />
+                        )}
+                        <div className={`grid grid-cols-1 sm:grid-cols-3 gap-3 bg-default-50 dark:bg-default-100 p-3 rounded-md border border-default-200 dark:border-default-100/30 ${protocolDisabled ? 'opacity-70' : ''}`}>
+                          {/* HTTP tile */}
+                          <div className="px-3 py-3 rounded-lg bg-white dark:bg-default-50 border border-default-200 dark:border-default-100/30 hover:border-primary-200 transition-colors">
+                            <div className="flex items-center gap-2 mb-2">
+                              <svg className="w-4 h-4 text-default-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 10h20"/></svg>
+                              <div className="text-sm font-medium text-default-700">HTTP</div>
+                            </div>
+                            <div className="flex items-center justify-between">
+                              <div className="text-xs text-default-500">禁用/启用</div>
+                              <Switch
+                                size="sm"
+                                isSelected={form.http === 1}
+                                isDisabled={protocolDisabled}
+                                onValueChange={(v) => setForm(prev => ({ ...prev, http: v ? 1 : 0 }))}
+                              />
+                            </div>
+                            <div className="mt-1 text-xs text-default-400">{form.http === 1 ? '已开启' : '已关闭'}</div>
+                          </div>
 
-                    {/* TLS tile */}
-                    <div className="px-3 py-3 rounded-lg bg-white dark:bg-default-50 border border-default-200 dark:border-default-100/30 hover:border-primary-200 transition-colors">
-                      <div className="flex items-center gap-2 mb-2">
-                        <svg className="w-4 h-4 text-default-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 10V7a6 6 0 1 1 12 0v3"/><rect x="4" y="10" width="16" height="10" rx="2"/></svg>
-                        <div className="text-sm font-medium text-default-700">TLS</div>
+                          {/* TLS tile */}
+                          <div className="px-3 py-3 rounded-lg bg-white dark:bg-default-50 border border-default-200 dark:border-default-100/30 hover:border-primary-200 transition-colors">
+                            <div className="flex items-center gap-2 mb-2">
+                              <svg className="w-4 h-4 text-default-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 10V7a6 6 0 1 1 12 0v3"/><rect x="4" y="10" width="16" height="10" rx="2"/></svg>
+                              <div className="text-sm font-medium text-default-700">TLS</div>
+                            </div>
+                            <div className="flex items-center justify-between">
+                              <div className="text-xs text-default-500">禁用/启用</div>
+                              <Switch
+                                size="sm"
+                                isSelected={form.tls === 1}
+                                isDisabled={protocolDisabled}
+                                onValueChange={(v) => setForm(prev => ({ ...prev, tls: v ? 1 : 0 }))}
+                              />
+                            </div>
+                            <div className="mt-1 text-xs text-default-400">{form.tls === 1 ? '已开启' : '已关闭'}</div>
+                          </div>
+
+                          {/* SOCKS tile */}
+                          <div className="px-3 py-3 rounded-lg bg-white dark:bg-default-50 border border-default-200 dark:border-default-100/30 hover:border-primary-200 transition-colors">
+                            <div className="flex items-center gap-2 mb-2">
+                              <svg className="w-4 h-4 text-default-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                              <div className="text-sm font-medium text-default-700">SOCKS</div>
+                            </div>
+                            <div className="flex items-center justify-between">
+                              <div className="text-xs text-default-500">禁用/启用</div>
+                              <Switch
+                                size="sm"
+                                isSelected={form.socks === 1}
+                                isDisabled={protocolDisabled}
+                                onValueChange={(v) => setForm(prev => ({ ...prev, socks: v ? 1 : 0 }))}
+                              />
+                            </div>
+                            <div className="mt-1 text-xs text-default-400">{form.socks === 1 ? '已开启' : '已关闭'}</div>
+                          </div>
+                        </div>
                       </div>
-                      <div className="flex items-center justify-between">
-                        <div className="text-xs text-default-500">禁用/启用</div>
-                        <Switch
-                          size="sm"
-                          isSelected={form.tls === 1}
-                          isDisabled={protocolDisabled}
-                          onValueChange={(v) => setForm(prev => ({ ...prev, tls: v ? 1 : 0 }))}
-                        />
-                      </div>
-                      <div className="mt-1 text-xs text-default-400">{form.tls === 1 ? '已开启' : '已关闭'}</div>
-                    </div>
 
-                    {/* SOCKS tile */}
-                    <div className="px-3 py-3 rounded-lg bg-white dark:bg-default-50 border border-default-200 dark:border-default-100/30 hover:border-primary-200 transition-colors">
-                      <div className="flex items-center gap-2 mb-2">
-                        <svg className="w-4 h-4 text-default-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                        <div className="text-sm font-medium text-default-700">SOCKS</div>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <div className="text-xs text-default-500">禁用/启用</div>
-                        <Switch
-                          size="sm"
-                          isSelected={form.socks === 1}
-                          isDisabled={protocolDisabled}
-                          onValueChange={(v) => setForm(prev => ({ ...prev, socks: v ? 1 : 0 }))}
-                        />
-                      </div>
-                      <div className="mt-1 text-xs text-default-400">{form.socks === 1 ? '已开启' : '已关闭'}</div>
-                    </div>
-                  </div>
-                </div>
-
-
-
-                <Alert
+                      <Alert
                         color="danger"
                         variant="flat"
                         description="请不要在出口节点执行屏蔽协议，否则可能影响转发；屏蔽协议仅需在入口节点执行。"
-                        className="mt-3"
                       />
-                
+                    </div>
+                  </AccordionItem>
+                </Accordion>
+
                 <Alert
-                        color="primary"
-                        variant="flat"
-                        description="服务器ip是你要添加的服务器的ip地址，不是面板的ip地址。入口ip是用于展示在转发页面，面向用户的访问地址。实在理解不到说明你没这个需求，都填节点的服务器ip就行！"
-                        className="mt-4"
-                      />
+                  color="primary"
+                  variant="flat"
+                  description="服务器ip是你要添加的服务器的ip地址，不是面板的ip地址。"
+                  className="mt-4"
+                />
+                
               </div>
             </ModalBody>
             <ModalFooter>

@@ -2,8 +2,8 @@ package com.admin.service;
 
 import com.admin.common.lang.R;
 import com.admin.common.utils.JwtUtil;
+import com.admin.entity.ChainTunnel;
 import com.admin.entity.Node;
-import com.admin.entity.Tunnel;
 import com.admin.entity.UserTunnel;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import lombok.extern.slf4j.Slf4j;
@@ -20,7 +20,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 /**
- * Records and queries per-hour, per-day, per-month, and per-node traffic statistics.
+ * Records and queries per-hour, per-day, per-month, and per-node traffic statistics in SQLite.
  */
 @Slf4j
 @Service
@@ -38,12 +38,12 @@ public class FlowStatsService {
     private UserTunnelService userTunnelService;
 
     @Resource
-    private TunnelService tunnelService;
+    private ChainTunnelService chainTunnelService;
 
     /**
      * Atomically accumulates reported upload/download bytes into the current hour bucket.
      */
-    public void recordFlow(Long nodeId, Long userId, long inFlow, long outFlow) {
+    public synchronized void recordFlow(Long nodeId, Long userId, long inFlow, long outFlow) {
         if (nodeId == null || userId == null || (inFlow <= 0 && outFlow <= 0)) {
             return;
         }
@@ -58,14 +58,14 @@ public class FlowStatsService {
 
         try {
             jdbcTemplate.update(
-                    "INSERT INTO `flow_hourly_stats` " +
-                            "(`stat_date`, `stat_month`, `stat_hour`, `node_id`, `user_id`, `in_flow`, `out_flow`, `total_flow`, `updated_time`) " +
+                    "INSERT INTO flow_hourly_stats " +
+                            "(stat_date, stat_month, stat_hour, node_id, user_id, in_flow, out_flow, total_flow, updated_time) " +
                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-                            "ON DUPLICATE KEY UPDATE " +
-                            "`in_flow` = `in_flow` + VALUES(`in_flow`), " +
-                            "`out_flow` = `out_flow` + VALUES(`out_flow`), " +
-                            "`total_flow` = `total_flow` + VALUES(`total_flow`), " +
-                            "`updated_time` = VALUES(`updated_time`)",
+                            "ON CONFLICT (stat_date, stat_hour, node_id, user_id) DO UPDATE SET " +
+                            "in_flow = flow_hourly_stats.in_flow + excluded.in_flow, " +
+                            "out_flow = flow_hourly_stats.out_flow + excluded.out_flow, " +
+                            "total_flow = flow_hourly_stats.total_flow + excluded.total_flow, " +
+                            "updated_time = excluded.updated_time",
                     statDate, statMonth, statHour, nodeId, userId, safeIn, safeOut, safeTotal, updatedTime
             );
         } catch (Exception e) {
@@ -226,11 +226,13 @@ public class FlowStatsService {
         if (tunnelIds.isEmpty()) {
             return Collections.emptyList();
         }
-        List<Tunnel> tunnels = tunnelService.listByIds(tunnelIds);
+        List<ChainTunnel> entryChains = chainTunnelService.list(
+                new QueryWrapper<ChainTunnel>().in("tunnel_id", tunnelIds).eq("chain_type", 1)
+        );
         Set<Long> nodeIds = new LinkedHashSet<>();
-        for (Tunnel t : tunnels) {
-            if (t.getInNodeId() != null) {
-                nodeIds.add(t.getInNodeId());
+        for (ChainTunnel ct : entryChains) {
+            if (ct.getNodeId() != null) {
+                nodeIds.add(ct.getNodeId());
             }
         }
         if (nodeIds.isEmpty()) {
@@ -242,7 +244,7 @@ public class FlowStatsService {
     private Map<Integer, long[]> queryDayBuckets(String statDate, Long nodeId, Long userIdFilter) {
         StringBuilder sql = new StringBuilder(
                 "SELECT stat_hour, COALESCE(SUM(in_flow), 0) AS in_sum, COALESCE(SUM(out_flow), 0) AS out_sum, COALESCE(SUM(total_flow), 0) AS total_sum " +
-                        "FROM `flow_hourly_stats` WHERE stat_date = ?"
+                        "FROM flow_hourly_stats WHERE stat_date = ?"
         );
         List<Object> args = new ArrayList<>();
         args.add(statDate);
@@ -271,7 +273,7 @@ public class FlowStatsService {
     private Map<String, long[]> queryMonthBuckets(String statMonth, Long nodeId, Long userIdFilter) {
         StringBuilder sql = new StringBuilder(
                 "SELECT stat_date, COALESCE(SUM(in_flow), 0) AS in_sum, COALESCE(SUM(out_flow), 0) AS out_sum, COALESCE(SUM(total_flow), 0) AS total_sum " +
-                        "FROM `flow_hourly_stats` WHERE stat_month = ?"
+                        "FROM flow_hourly_stats WHERE stat_month = ?"
         );
         List<Object> args = new ArrayList<>();
         args.add(statMonth);
@@ -301,7 +303,7 @@ public class FlowStatsService {
         String column = "day".equals(mode) ? "stat_date" : "stat_month";
         StringBuilder sql = new StringBuilder(
                 "SELECT node_id, COALESCE(SUM(in_flow), 0) AS in_sum, COALESCE(SUM(out_flow), 0) AS out_sum, COALESCE(SUM(total_flow), 0) AS total_sum " +
-                        "FROM `flow_hourly_stats` WHERE " + column + " = ?"
+                        "FROM flow_hourly_stats WHERE " + column + " = ?"
         );
         List<Object> args = new ArrayList<>();
         args.add(periodKey);
@@ -335,7 +337,6 @@ public class FlowStatsService {
             rows.add(item);
         }
 
-        // Preserve stats for deleted/archived nodes when admin views history
         if (userIdFilter == null) {
             for (Map.Entry<Long, long[]> entry : statsByNode.entrySet()) {
                 if (!seenNodeIds.contains(entry.getKey())) {

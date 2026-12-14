@@ -1,13 +1,14 @@
 package com.admin.common.utils;
 
+import cn.hutool.core.util.StrUtil;
 import com.admin.common.dto.GostDto;
-import com.admin.entity.Forward;
-import com.admin.entity.Tunnel;
+import com.admin.entity.*;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import org.apache.commons.lang3.StringUtils;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 public class GostUtil {
@@ -28,9 +29,14 @@ public class GostUtil {
         return "auto";
     }
 
+
     public static GostDto AddLimiters(Long node_id, Long name, String speed) {
         JSONObject data = createLimiterData(name, speed);
-        return WebSocketServer.send_msg(node_id, data, "AddLimiters");
+        GostDto gostDto = WebSocketServer.send_msg(node_id, data, "AddLimiters");
+        if (gostDto.getMsg().contains("exists")){
+            gostDto.setMsg("OK");
+        }
+        return gostDto;
     }
 
     public static GostDto UpdateLimiters(Long node_id, Long name, String speed) {
@@ -44,284 +50,317 @@ public class GostUtil {
     public static GostDto DeleteLimiters(Long node_id, Long name) {
         JSONObject req = new JSONObject();
         req.put("limiter", name + "");
-        return WebSocketServer.send_msg(node_id, req, "DeleteLimiters");
-    }
-
-    public static GostDto AddService(Long node_id, String name, Integer in_port, Integer limiter, String remoteAddr, Integer fow_type, Tunnel tunnel, String strategy, String interfaceName) {
-        return AddService(node_id, name, in_port, limiter, remoteAddr, fow_type, tunnel, strategy, interfaceName, null);
-    }
-
-    public static GostDto AddService(Long node_id, String name, Integer in_port, Integer limiter, String remoteAddr, Integer fow_type, Tunnel tunnel, String strategy, String interfaceName, Forward forward) {
-        JSONArray services = buildMainServices(name, in_port, limiter, remoteAddr, fow_type, tunnel, strategy, interfaceName, forward);
-        return WebSocketServer.send_msg(node_id, services, "AddService");
-    }
-
-    public static GostDto UpdateService(Long node_id, String name, Integer in_port, Integer limiter, String remoteAddr, Integer fow_type, Tunnel tunnel, String strategy, String interfaceName) {
-        return UpdateService(node_id, name, in_port, limiter, remoteAddr, fow_type, tunnel, strategy, interfaceName, null);
-    }
-
-    public static GostDto UpdateService(Long node_id, String name, Integer in_port, Integer limiter, String remoteAddr, Integer fow_type, Tunnel tunnel, String strategy, String interfaceName, Forward forward) {
-        JSONArray services = buildMainServices(name, in_port, limiter, remoteAddr, fow_type, tunnel, strategy, interfaceName, forward);
-        return WebSocketServer.send_msg(node_id, services, "UpdateService");
-    }
-
-    private static JSONArray buildMainServices(String name, Integer in_port, Integer limiter, String remoteAddr, Integer fow_type, Tunnel tunnel, String strategy, String interfaceName, Forward forward) {
-        JSONArray services = new JSONArray();
-        if (isProxyMode(forward)) {
-            services.add(createProxyServiceConfig(name, in_port, limiter, tunnel, interfaceName, forward));
-        } else {
-            String[] protocols = {"tcp", "udp"};
-            for (String protocol : protocols) {
-                services.add(createServiceConfig(name, in_port, limiter, remoteAddr, protocol, fow_type, tunnel, strategy, interfaceName));
-            }
+        GostDto gostDto = WebSocketServer.send_msg(node_id, req, "DeleteLimiters");
+        if (gostDto.getMsg().contains("not found")){
+            gostDto.setMsg("OK");
         }
-        return services;
+        return gostDto;
     }
 
-    public static GostDto DeleteService(Long node_id, String name) {
-        return DeleteService(node_id, name, false);
-    }
+    public static GostDto AddChains(Long node_id, List<ChainTunnel> chainTunnels, Map<Long, Node> node_s) {
+        JSONArray nodes = new JSONArray();
+        for (ChainTunnel chainTunnel : chainTunnels) {
+            JSONObject dialer = new JSONObject();
+            dialer.put("type", chainTunnel.getProtocol());
 
-    public static GostDto DeleteService(Long node_id, String name, boolean proxyMode) {
+            JSONObject connector = new JSONObject();
+            connector.put("type", "relay");
+
+            Node node_info = node_s.get(chainTunnel.getNodeId());
+            JSONObject node = new JSONObject();
+            node.put("name", "node_" + chainTunnel.getInx());
+            node.put("addr", processServerAddress(node_info.getServerIp() + ":" + chainTunnel.getPort()));
+            node.put("connector", connector);
+            node.put("dialer", dialer);
+
+
+
+            nodes.add(node);
+        }
+        JSONObject hop = new JSONObject();
+        hop.put("name", "hop_" + chainTunnels.getFirst().getTunnelId());
+
+        // interface设置在转发链
+        if (StringUtils.isNotBlank(node_s.get(node_id).getInterfaceName())) {
+            hop.put("interface", node_s.get(node_id).getInterfaceName());
+        }
+
+
+        JSONObject selector = new JSONObject();
+        selector.put("strategy", chainTunnels.getFirst().getStrategy());
+        selector.put("maxFails", 1);
+        selector.put("failTimeout", 600000000000L); // 600 秒（纳秒单位）
+
+
+        hop.put("selector", selector);
+        hop.put("nodes", nodes);
+
+        JSONArray hops = new JSONArray();
+        hops.add(hop);
+
         JSONObject data = new JSONObject();
-        JSONArray services = new JSONArray();
-        services.add(name + "_tcp");
-        if (!proxyMode) {
-            services.add(name + "_udp");
+        data.put("name", "chains_" + chainTunnels.getFirst().getTunnelId());
+        data.put("hops", hops);
+
+        GostDto gostDto = WebSocketServer.send_msg(node_id, data, "AddChains");
+        if (gostDto.getMsg().contains("exists")){
+            gostDto.setMsg("OK");
         }
-        data.put("services", services);
-        return WebSocketServer.send_msg(node_id, data, "DeleteService");
-    }
-
-    public static GostDto AddRemoteService(Long node_id, String name, Integer out_port, String remoteAddr, String protocol, String strategy, String interfaceName) {
-        return AddRemoteService(node_id, name, out_port, remoteAddr, protocol, strategy, interfaceName, false);
-    }
-
-    public static GostDto AddRemoteService(Long node_id, String name, Integer out_port, String remoteAddr, String protocol, String strategy, String interfaceName, boolean proxyMode) {
-        JSONObject data = buildRemoteServiceConfig(name, out_port, remoteAddr, protocol, strategy, interfaceName, proxyMode);
-        JSONArray services = new JSONArray();
-        services.add(data);
-        return WebSocketServer.send_msg(node_id, services, "AddService");
-    }
-
-    public static GostDto UpdateRemoteService(Long node_id, String name, Integer out_port, String remoteAddr, String protocol, String strategy, String interfaceName) {
-        return UpdateRemoteService(node_id, name, out_port, remoteAddr, protocol, strategy, interfaceName, false);
-    }
-
-    public static GostDto UpdateRemoteService(Long node_id, String name, Integer out_port, String remoteAddr, String protocol, String strategy, String interfaceName, boolean proxyMode) {
-        JSONObject data = buildRemoteServiceConfig(name, out_port, remoteAddr, protocol, strategy, interfaceName, proxyMode);
-        JSONArray services = new JSONArray();
-        services.add(data);
-        return WebSocketServer.send_msg(node_id, services, "UpdateService");
-    }
-
-    private static JSONObject buildRemoteServiceConfig(String name, Integer out_port, String remoteAddr, String protocol, String strategy, String interfaceName, boolean proxyMode) {
-        JSONObject data = new JSONObject();
-        data.put("name", name + "_tls");
-        data.put("addr", ":" + out_port);
-
-        if (StringUtils.isNotBlank(interfaceName)) {
-            JSONObject metadata = new JSONObject();
-            metadata.put("interface", interfaceName);
-            data.put("metadata", metadata);
-        }
-
-        JSONObject handler = new JSONObject();
-        handler.put("type", "relay");
-        if (proxyMode) {
-            handler.put("chain", name + "_chains");
-        }
-        data.put("handler", handler);
-
-        JSONObject listener = new JSONObject();
-        listener.put("type", protocol);
-        data.put("listener", listener);
-
-        if (!proxyMode) {
-            data.put("forwarder", createForwarder(remoteAddr, strategy));
-        }
-        return data;
-    }
-
-    public static GostDto DeleteRemoteService(Long node_id, String name) {
-        JSONArray data = new JSONArray();
-        data.add(name + "_tls");
-        JSONObject req = new JSONObject();
-        req.put("services", data);
-        return WebSocketServer.send_msg(node_id, req, "DeleteService");
-    }
-
-    public static GostDto PauseService(Long node_id, String name) {
-        return PauseService(node_id, name, false);
-    }
-
-    public static GostDto PauseService(Long node_id, String name, boolean proxyMode) {
-        JSONObject data = new JSONObject();
-        JSONArray services = new JSONArray();
-        services.add(name + "_tcp");
-        if (!proxyMode) {
-            services.add(name + "_udp");
-        }
-        data.put("services", services);
-        return WebSocketServer.send_msg(node_id, data, "PauseService");
-    }
-
-    public static GostDto ResumeService(Long node_id, String name) {
-        return ResumeService(node_id, name, false);
-    }
-
-    public static GostDto ResumeService(Long node_id, String name, boolean proxyMode) {
-        JSONObject data = new JSONObject();
-        JSONArray services = new JSONArray();
-        services.add(name + "_tcp");
-        if (!proxyMode) {
-            services.add(name + "_udp");
-        }
-        data.put("services", services);
-        return WebSocketServer.send_msg(node_id, data, "ResumeService");
-    }
-
-    public static GostDto PauseRemoteService(Long node_id, String name) {
-        JSONObject data = new JSONObject();
-        JSONArray services = new JSONArray();
-        services.add(name + "_tls");
-        data.put("services", services);
-        return WebSocketServer.send_msg(node_id, data, "PauseService");
-    }
-
-    public static GostDto ResumeRemoteService(Long node_id, String name) {
-        JSONObject data = new JSONObject();
-        JSONArray services = new JSONArray();
-        services.add(name + "_tls");
-        data.put("services", services);
-        return WebSocketServer.send_msg(node_id, data, "ResumeService");
-    }
-
-    public static GostDto AddChains(Long node_id, String name, String remoteAddr, String protocol, String interfaceName) {
-        JSONObject data = buildRelayChainConfig(name, remoteAddr, protocol, interfaceName);
-        return WebSocketServer.send_msg(node_id, data, "AddChains");
-    }
-
-    public static GostDto UpdateChains(Long node_id, String name, String remoteAddr, String protocol, String interfaceName) {
-        JSONObject data = buildRelayChainConfig(name, remoteAddr, protocol, interfaceName);
-        JSONObject req = new JSONObject();
-        req.put("chain", name + "_chains");
-        req.put("data", data);
-        return WebSocketServer.send_msg(node_id, req, "UpdateChains");
-    }
-
-    public static GostDto AddProxyChains(Long node_id, String name, String remoteAddr, String strategy, String interfaceName) {
-        JSONObject data = buildProxyChainConfig(name, remoteAddr, strategy, interfaceName);
-        return WebSocketServer.send_msg(node_id, data, "AddChains");
-    }
-
-    public static GostDto UpdateProxyChains(Long node_id, String name, String remoteAddr, String strategy, String interfaceName) {
-        JSONObject data = buildProxyChainConfig(name, remoteAddr, strategy, interfaceName);
-        JSONObject req = new JSONObject();
-        req.put("chain", name + "_chains");
-        req.put("data", data);
-        return WebSocketServer.send_msg(node_id, req, "UpdateChains");
+        return gostDto;
     }
 
     public static GostDto DeleteChains(Long node_id, String name) {
         JSONObject data = new JSONObject();
-        data.put("chain", name + "_chains");
-        return WebSocketServer.send_msg(node_id, data, "DeleteChains");
+        data.put("chain", name);
+        GostDto gostDto = WebSocketServer.send_msg(node_id, data, "DeleteChains");
+        if (gostDto.getMsg().contains("not found")){
+            gostDto.setMsg("OK");
+        }
+        return gostDto;
     }
 
-    private static JSONObject buildRelayChainConfig(String name, String remoteAddr, String protocol, String interfaceName) {
-        JSONObject dialer = new JSONObject();
-        dialer.put("type", protocol);
-        if (Objects.equals(protocol, "quic")) {
-            JSONObject metadata = new JSONObject();
-            metadata.put("keepAlive", true);
-            metadata.put("ttl", "10s");
-            dialer.put("metadata", metadata);
-        }
-
-        JSONObject connector = new JSONObject();
-        connector.put("type", "relay");
-
-        JSONObject node = new JSONObject();
-        node.put("name", "node-" + name);
-        node.put("addr", remoteAddr);
-        node.put("connector", connector);
-        node.put("dialer", dialer);
-
-        if (StringUtils.isNotBlank(interfaceName)) {
-            node.put("interface", interfaceName);
-        }
-
-        JSONArray nodes = new JSONArray();
-        nodes.add(node);
-
-        JSONObject hop = new JSONObject();
-        hop.put("name", "hop-" + name);
-        hop.put("nodes", nodes);
+    public static GostDto AddProxyChain(Long node_id, Forward forward, Tunnel tunnel, List<ChainTunnel> nextHops, Map<Long, Node> node_s) {
+        String chainName = "fwd_chains_" + forward.getId();
+        DeleteChains(node_id, chainName);
 
         JSONArray hops = new JSONArray();
-        hops.add(hop);
+        String strategy = StringUtils.isNotBlank(forward.getStrategy()) ? forward.getStrategy() : "fifo";
 
-        JSONObject data = new JSONObject();
-        data.put("name", name + "_chains");
-        data.put("hops", hops);
-        return data;
-    }
+        if (tunnel.getType() == 2 && nextHops != null && !nextHops.isEmpty()) {
+            JSONArray relayNodes = new JSONArray();
+            for (ChainTunnel chainTunnel : nextHops) {
+                Node hopNode = node_s.get(chainTunnel.getNodeId());
+                if (hopNode == null) {
+                    continue;
+                }
+                JSONObject dialer = new JSONObject();
+                dialer.put("type", chainTunnel.getProtocol());
 
-    private static JSONObject buildProxyChainConfig(String name, String remoteAddr, String strategy, String interfaceName) {
-        List<ProxyTargetUtil.ProxyTarget> targets = ProxyTargetUtil.parseProxyList(remoteAddr);
-        JSONArray nodes = new JSONArray();
-        int num = 1;
-        for (ProxyTargetUtil.ProxyTarget target : targets) {
+                JSONObject connector = new JSONObject();
+                connector.put("type", "relay");
+
+                JSONObject node = new JSONObject();
+                node.put("name", "node_" + (relayNodes.size() + 1));
+                node.put("addr", processServerAddress(hopNode.getServerIp() + ":" + chainTunnel.getPort()));
+                node.put("connector", connector);
+                node.put("dialer", dialer);
+                relayNodes.add(node);
+            }
+            if (!relayNodes.isEmpty()) {
+                JSONObject relayHop = new JSONObject();
+                relayHop.put("name", "tunnel_" + forward.getId());
+                Node entryNode = node_s.get(node_id);
+                if (entryNode != null && StringUtils.isNotBlank(entryNode.getInterfaceName())) {
+                    relayHop.put("interface", entryNode.getInterfaceName());
+                }
+                JSONObject relaySelector = new JSONObject();
+                relaySelector.put("strategy", StringUtils.isNotBlank(nextHops.getFirst().getStrategy()) ? nextHops.getFirst().getStrategy() : strategy);
+                relaySelector.put("maxFails", 1);
+                relaySelector.put("failTimeout", CHAIN_FAIL_TIMEOUT_NS);
+                relayHop.put("selector", relaySelector);
+                relayHop.put("nodes", relayNodes);
+                hops.add(relayHop);
+            }
+        }
+
+        List<ProxyTargetUtil.ProxyTarget> endpoints = ProxyTargetUtil.parseProxyList(forward.getRemoteAddr());
+        JSONArray proxyNodes = new JSONArray();
+        int idx = 1;
+        for (ProxyTargetUtil.ProxyTarget ep : endpoints) {
+            JSONObject connector = new JSONObject();
+            connector.put("type", ep.getProtocol());
+            if (StringUtils.isNotBlank(ep.getUsername())) {
+                JSONObject auth = new JSONObject();
+                auth.put("username", ep.getUsername());
+                auth.put("password", ep.getPassword() != null ? ep.getPassword() : "");
+                connector.put("auth", auth);
+            }
+            if ("socks5".equals(ep.getProtocol())) {
+                JSONObject metadata = new JSONObject();
+                metadata.put("notls", true);
+                connector.put("metadata", metadata);
+            }
+
             JSONObject dialer = new JSONObject();
             dialer.put("type", "tcp");
 
-            JSONObject connector = new JSONObject();
-            connector.put("type", target.getProtocol());
-            if (StringUtils.isNotBlank(target.getUsername())) {
-                JSONObject auth = new JSONObject();
-                auth.put("username", target.getUsername());
-                auth.put("password", target.getPassword() != null ? target.getPassword() : "");
-                connector.put("auth", auth);
-            }
-            if ("socks5".equals(target.getProtocol())) {
-                JSONObject md = new JSONObject();
-                md.put("notls", true);
-                connector.put("metadata", md);
-            }
-
             JSONObject node = new JSONObject();
-            node.put("name", "node_" + num);
-            node.put("addr", target.getHostPort());
+            node.put("name", "proxy_" + idx++);
+            node.put("addr", ep.getHostPort());
             node.put("connector", connector);
             node.put("dialer", dialer);
-            if (StringUtils.isNotBlank(interfaceName)) {
-                node.put("interface", interfaceName);
-            }
-            nodes.add(node);
-            num++;
+            proxyNodes.add(node);
         }
 
-        String validStrategy = StringUtils.isBlank(strategy) ? "fifo" : strategy;
+        JSONObject proxyHop = new JSONObject();
+        proxyHop.put("name", "proxy_" + forward.getId());
+        if (tunnel.getType() == 1) {
+            Node entryNode = node_s != null ? node_s.get(node_id) : null;
+            if (entryNode != null && StringUtils.isNotBlank(entryNode.getInterfaceName())) {
+                proxyHop.put("interface", entryNode.getInterfaceName());
+            }
+        }
         JSONObject selector = new JSONObject();
-        selector.put("strategy", validStrategy);
+        selector.put("strategy", strategy);
         selector.put("maxFails", 1);
-        // Chain parsing does not preprocess string durations, so pass nanoseconds directly.
         selector.put("failTimeout", CHAIN_FAIL_TIMEOUT_NS);
-
-        JSONObject hop = new JSONObject();
-        hop.put("name", "hop-" + name);
-        hop.put("nodes", nodes);
-        hop.put("selector", selector);
-
-        JSONArray hops = new JSONArray();
-        hops.add(hop);
+        proxyHop.put("selector", selector);
+        proxyHop.put("nodes", proxyNodes);
+        hops.add(proxyHop);
 
         JSONObject data = new JSONObject();
-        data.put("name", name + "_chains");
+        data.put("name", chainName);
         data.put("hops", hops);
-        return data;
+
+        GostDto gostDto = WebSocketServer.send_msg(node_id, data, "AddChains");
+        if (gostDto.getMsg().contains("exists")) {
+            gostDto.setMsg("OK");
+        }
+        return gostDto;
     }
+
+    public static GostDto AddChainService(Long node_id, ChainTunnel chainTunnel, Map<Long, Node> node_s) {
+        JSONArray services = new JSONArray();
+        Node node_info = node_s.get(chainTunnel.getNodeId());
+        JSONObject service_item = new JSONObject();
+        service_item.put("name", chainTunnel.getTunnelId() + "_tls");
+        service_item.put("addr", node_info.getTcpListenAddr() + ":" + chainTunnel.getPort());
+        
+        // 只为出口节点(chainType=3)设置 interface
+        if (chainTunnel.getChainType() == 3 && StringUtils.isNotBlank(node_s.get(node_id).getInterfaceName())) {
+            JSONObject metadata = new JSONObject();
+            metadata.put("interface", node_s.get(node_id).getInterfaceName());
+            service_item.put("metadata", metadata);
+        }
+
+        JSONObject handler = new JSONObject();
+        handler.put("type", "relay");
+        if (chainTunnel.getChainType() == 2){
+            handler.put("chain","chains_" + chainTunnel.getTunnelId());
+        }
+        service_item.put("handler", handler);
+
+        JSONObject listener = new JSONObject();
+        listener.put("type", chainTunnel.getProtocol());
+        service_item.put("listener", listener);
+
+        services.add(service_item);
+
+        GostDto gostDto = WebSocketServer.send_msg(node_id, services, "AddService");
+        if (gostDto.getMsg().contains("exists")){
+            gostDto.setMsg("OK");
+        }
+        return gostDto;
+    }
+
+    public static GostDto AddAndUpdateService(String name, Integer limiter, Node node, Forward forward, ForwardPort forwardPort, Tunnel tunnel, String meth) {
+        JSONArray services = new JSONArray();
+        if (isProxyMode(forward)) {
+            JSONObject service = new JSONObject();
+            service.put("name", name + "_tcp");
+            service.put("addr", node.getTcpListenAddr() + ":" + forwardPort.getPort());
+
+            if (tunnel.getType() == 1 && StringUtils.isNotBlank(node.getInterfaceName())) {
+                JSONObject metadata = new JSONObject();
+                metadata.put("interface", node.getInterfaceName());
+                service.put("metadata", metadata);
+            }
+
+            if (limiter != null) {
+                service.put("limiter", limiter.toString());
+            }
+
+            String inProtocol = normalizeInProtocol(forward.getInProtocol());
+            JSONObject handler = new JSONObject();
+            handler.put("type", inProtocol);
+            handler.put("chain", "fwd_chains_" + forward.getId());
+            if (StringUtils.isNotBlank(forward.getInUser())) {
+                JSONObject auth = new JSONObject();
+                auth.put("username", forward.getInUser());
+                auth.put("password", forward.getInPass() != null ? forward.getInPass() : "");
+                handler.put("auth", auth);
+            }
+            if ("socks5".equals(inProtocol) || "auto".equals(inProtocol)) {
+                JSONObject handlerMd = new JSONObject();
+                handlerMd.put("notls", true);
+                handler.put("metadata", handlerMd);
+            }
+            service.put("handler", handler);
+            service.put("listener", createListener("tcp"));
+            services.add(service);
+        } else {
+            String[] protocols = {"tcp", "udp"};
+            for (String protocol : protocols) {
+                JSONObject service = new JSONObject();
+                service.put("name", name + "_" + protocol);
+                if (Objects.equals(protocol, "tcp")){
+                    service.put("addr", node.getTcpListenAddr() + ":" + forwardPort.getPort());
+                }else {
+                    service.put("addr", node.getUdpListenAddr() + ":" + forwardPort.getPort());
+                }
+
+                // 只在端口转发时设置 interface（隧道转发时 interface 在转发链的节点上设置）
+                if (tunnel.getType() == 1 && StringUtils.isNotBlank(node.getInterfaceName())) {
+                    JSONObject metadata = new JSONObject();
+                    metadata.put("interface", node.getInterfaceName());
+                    service.put("metadata", metadata);
+                }
+
+                // 添加限流器配置
+                if (limiter != null) {
+                    service.put("limiter", limiter.toString());
+                }
+
+                // 配置处理器
+                JSONObject handler = new JSONObject();
+                handler.put("type", protocol);
+                if (tunnel.getType() == 2){
+                    handler.put("chain", "chains_" + forward.getTunnelId());
+                }
+                service.put("handler", handler);
+
+                // 配置监听器
+                JSONObject listener = createListener(protocol);
+                service.put("listener", listener);
+
+                JSONObject forwarder = createForwarder(forward.getRemoteAddr(), forward.getStrategy());
+                service.put("forwarder", forwarder);
+
+                services.add(service);
+            }
+        }
+        GostDto gostDto = WebSocketServer.send_msg(node.getId(), services, meth);
+        if (gostDto.getMsg().contains("exists")){
+            gostDto.setMsg("OK");
+        }
+        return gostDto;
+    }
+
+    public static GostDto DeleteService(Long node_id, JSONArray services) {
+        JSONObject data = new JSONObject();
+        data.put("services", services);
+        GostDto gostDto = WebSocketServer.send_msg(node_id, data, "DeleteService");
+        if (gostDto.getMsg().contains("not found")){
+            gostDto.setMsg("OK");
+        }
+        return gostDto;
+    }
+
+    public static GostDto PauseAndResumeService(Long node_id, String name, String meth) {
+        return PauseAndResumeService(node_id, name, meth, false);
+    }
+
+    public static GostDto PauseAndResumeService(Long node_id, String name, String meth, boolean proxyMode) {
+        JSONObject data = new JSONObject();
+        JSONArray services = new JSONArray();
+        services.add(name + "_tcp");
+        if (!proxyMode) {
+            services.add(name + "_udp");
+        }
+        data.put("services", services);
+        return WebSocketServer.send_msg(node_id, data, meth);
+    }
+
 
     private static JSONObject createLimiterData(Long name, String speed) {
         JSONObject data = new JSONObject();
@@ -330,90 +369,6 @@ public class GostUtil {
         limits.add("$ " + speed + "MB " + speed + "MB");
         data.put("limits", limits);
         return data;
-    }
-
-    private static JSONObject createProxyServiceConfig(String name, Integer in_port, Integer limiter, Tunnel tunnel, String interfaceName, Forward forward) {
-        JSONObject service = new JSONObject();
-        service.put("name", name + "_tcp");
-        service.put("addr", tunnel.getTcpListenAddr() + ":" + in_port);
-
-        if (StringUtils.isNotBlank(interfaceName)) {
-            JSONObject metadata = new JSONObject();
-            metadata.put("interface", interfaceName);
-            service.put("metadata", metadata);
-        }
-
-        if (limiter != null) {
-            service.put("limiter", limiter.toString());
-        }
-
-        String inProtocol = normalizeInProtocol(forward.getInProtocol());
-        JSONObject handler = new JSONObject();
-        handler.put("type", inProtocol);
-        handler.put("chain", name + "_chains");
-        if (StringUtils.isNotBlank(forward.getInUser())) {
-            JSONObject auth = new JSONObject();
-            auth.put("username", forward.getInUser());
-            auth.put("password", forward.getInPass() != null ? forward.getInPass() : "");
-            handler.put("auth", auth);
-        }
-        if ("socks5".equals(inProtocol) || "auto".equals(inProtocol)) {
-            JSONObject handlerMd = new JSONObject();
-            handlerMd.put("notls", true);
-            handler.put("metadata", handlerMd);
-        }
-        service.put("handler", handler);
-
-        service.put("listener", createListener("tcp"));
-        return service;
-    }
-
-    private static JSONObject createServiceConfig(String name, Integer in_port, Integer limiter, String remoteAddr, String protocol, Integer fow_type, Tunnel tunnel, String strategy, String interfaceName) {
-        JSONObject service = new JSONObject();
-        service.put("name", name + "_" + protocol);
-        if (Objects.equals(protocol, "tcp")) {
-            service.put("addr", tunnel.getTcpListenAddr() + ":" + in_port);
-        } else {
-            service.put("addr", tunnel.getUdpListenAddr() + ":" + in_port);
-        }
-
-        if (StringUtils.isNotBlank(interfaceName)) {
-            JSONObject metadata = new JSONObject();
-            metadata.put("interface", interfaceName);
-            service.put("metadata", metadata);
-        }
-
-        // 添加限流器配置
-        if (limiter != null) {
-            service.put("limiter", limiter.toString());
-        }
-
-        // 配置处理器
-        JSONObject handler = createHandler(protocol, name, fow_type);
-        service.put("handler", handler);
-
-        // 配置监听器
-        JSONObject listener = createListener(protocol);
-        service.put("listener", listener);
-
-        // 端口转发需要配置转发器
-        if (isPortForwarding(fow_type)) {
-            JSONObject forwarder = createForwarder(remoteAddr, strategy);
-            service.put("forwarder", forwarder);
-        }
-        return service;
-    }
-
-    private static JSONObject createHandler(String protocol, String name, Integer fow_type) {
-        JSONObject handler = new JSONObject();
-        handler.put("type", protocol);
-
-        // 隧道转发需要添加链配置
-        if (isTunnelForwarding(fow_type)) {
-            handler.put("chain", name + "_chains");
-        }
-
-        return handler;
     }
 
     private static JSONObject createListener(String protocol) {
@@ -441,7 +396,7 @@ public class GostUtil {
             num++;
         }
 
-        if (strategy == null || strategy.equals("")) {
+        if (strategy == null || strategy.isEmpty()) {
             strategy = "fifo";
         }
 
@@ -455,11 +410,51 @@ public class GostUtil {
         return forwarder;
     }
 
-    private static boolean isPortForwarding(Integer fow_type) {
-        return fow_type != null && fow_type == 1;
+    public static String processServerAddress(String serverAddr) {
+        if (StrUtil.isBlank(serverAddr)) {
+            return serverAddr;
+        }
+        String trimmed = serverAddr.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        String lower = trimmed.toLowerCase();
+        if (lower.startsWith("http://") || lower.startsWith("https://")
+                || lower.startsWith("ws://") || lower.startsWith("wss://")) {
+            return trimmed;
+        }
+
+        // 如果已经被方括号包裹，直接返回
+        if (trimmed.startsWith("[")) {
+            return trimmed;
+        }
+
+        // 查找最后一个冒号，分离主机和端口
+        int lastColonIndex = trimmed.lastIndexOf(':');
+        if (lastColonIndex == -1) {
+            // 没有端口号，直接检查是否需要包裹
+            return isIPv6Address(trimmed) ? "[" + trimmed + "]" : trimmed;
+        }
+
+        String host = trimmed.substring(0, lastColonIndex);
+        String port = trimmed.substring(lastColonIndex);
+
+        // 检查主机部分是否为IPv6地址
+        if (isIPv6Address(host)) {
+            return "[" + host + "]" + port;
+        }
+
+        return trimmed;
     }
 
-    private static boolean isTunnelForwarding(Integer fow_type) {
-        return fow_type != null && fow_type != 1;
+    private static boolean isIPv6Address(String address) {
+        // IPv6地址包含多个冒号，至少2个
+        if (!address.contains(":")) {
+            return false;
+        }
+
+        // 计算冒号数量，IPv6地址至少有2个冒号
+        long colonCount = address.chars().filter(ch -> ch == ':').count();
+        return colonCount >= 2;
     }
 }

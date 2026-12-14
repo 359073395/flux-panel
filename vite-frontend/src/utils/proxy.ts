@@ -28,8 +28,16 @@ function safeDecode(val: string): string {
   }
 }
 
-export function formatHostPort(host: string, port: number): string {
+export function formatHostPort(host: string, port?: number): string {
   const clean = host.trim();
+  if (/^\[.*\]:\d+$/.test(clean)) {
+    return clean;
+  }
+  const colonCount = (clean.match(/:/g) || []).length;
+  if (colonCount === 1 && /:\d+$/.test(clean)) {
+    return clean;
+  }
+  if (!port) return clean;
   if (clean.includes(':') && !clean.startsWith('[')) {
     return `[${clean}]:${port}`;
   }

@@ -509,62 +509,87 @@ export default function DashboardPage() {
     return Object.values(groups);
   };
 
-  const formatInAddress = (ipString: string, port: number, forward?: Forward): string => {
-    if (!ipString || !port) return '';
-
-    const ips = ipString.split(',').map(ip => ip.trim()).filter(ip => ip);
-    if (ips.length === 0) return '';
-
-    if (forward?.forwardType === 1) {
-      const firstUrl = buildEntryProxyUrl(ips[0], port, forward.inProtocol, forward.inUser, forward.inPass);
-      return ips.length === 1 ? firstUrl : `${firstUrl} (+${ips.length - 1})`;
+  const formatInAddress = (ipString: string, port: number): string => {
+    if (!ipString) return '';
+    
+    const items = ipString.split(',').map(item => item.trim()).filter(item => item);
+    if (items.length === 0) return '';
+    
+    // 检查第一项是否已经包含端口（格式：IP:端口）
+    const firstItem = items[0];
+    const hasPort = /:\d+$/.test(firstItem);
+    
+    if (hasPort) {
+      // inIp 已经包含完整的 IP:Port 组合
+      if (items.length === 1) {
+        return items[0];
+      }
+      return `${items[0]} (+${items.length - 1}个)`;
     }
-
-    if (ips.length === 1) {
-      return formatHostPort(ips[0], port);
+    
+    // inIp 只包含IP，需要添加端口（兼容旧数据）
+    if (!port) return '';
+    
+    if (items.length === 1) {
+      const ip = items[0];
+      if (ip.includes(':') && !ip.startsWith('[')) {
+        return `[${ip}]:${port}`;
+      } else {
+        return `${ip}:${port}`;
+      }
     }
-
-    return `${formatHostPort(ips[0], port)} (+${ips.length - 1})`;
+    
+    const firstIp = items[0];
+    let formattedFirstIp;
+    if (firstIp.includes(':') && !firstIp.startsWith('[')) {
+      formattedFirstIp = `[${firstIp}]`;
+    } else {
+      formattedFirstIp = firstIp;
+    }
+    
+    return `${formattedFirstIp}:${port} (+${items.length - 1}个)`;
   };
 
-  const formatRemoteAddress = (remoteAddr: string, forward?: Forward): string => {
+  const formatRemoteAddress = (remoteAddr: string): string => {
     if (!remoteAddr) return '';
-
+    
     const addresses = remoteAddr.split(',').map(addr => addr.trim()).filter(addr => addr);
+    
     if (addresses.length === 0) return '';
-
-    const first = forward?.forwardType === 1 ? formatProxyDisplay(addresses[0]) : addresses[0];
+    
     if (addresses.length === 1) {
-      return first;
+      return addresses[0];
     }
-
-    return `${first} (+${addresses.length - 1})`;
+    
+    return `${addresses[0]} (+${addresses.length - 1})`;
   };
 
   const showAddressModal = (ipString: string, port: number, title: string, forward?: Forward) => {
-    if (!ipString || !port) return;
+    if (!ipString) return;
 
-    const ips = ipString.split(',').map(ip => ip.trim()).filter(ip => ip);
+    const items = ipString.split(',').map(item => item.trim()).filter(item => item);
+    const formatOne = (item: string) => {
+      const hp = formatHostPort(item, port);
+      if (forward?.forwardType === 1) {
+        return buildEntryProxyUrl(hp, port, forward.inProtocol, forward.inUser, forward.inPass);
+      }
+      return hp;
+    };
 
-    if (ips.length <= 1) {
-      copyToClipboard(formatInAddress(ipString, port, forward));
+    if (items.length <= 1) {
+      copyToClipboard(formatOne(items[0] || ipString));
       return;
     }
 
-    const formattedList = ips.map((ip, index) => {
-      const formattedAddress = forward?.forwardType === 1
-        ? buildEntryProxyUrl(ip, port, forward.inProtocol, forward.inUser, forward.inPass)
-        : formatHostPort(ip, port);
-      return {
-        id: index,
-        ip: ip,
-        address: formattedAddress,
-        copying: false
-      };
-    });
+    const formattedList = items.map((item, index) => ({
+      id: index,
+      ip: item,
+      address: formatOne(item),
+      copying: false
+    }));
 
     setAddressList(formattedList);
-    setAddressModalTitle(`${title} (${ips.length}个)`);
+    setAddressModalTitle(`${title} (${items.length}个)`);
     setAddressModalOpen(true);
   };
 
@@ -572,22 +597,19 @@ export default function DashboardPage() {
     if (!remoteAddr) return;
 
     const addresses = remoteAddr.split(',').map(addr => addr.trim()).filter(addr => addr);
+    const toText = (addr: string) => forward?.forwardType === 1 ? toEditableProxyLine(addr) : addr;
 
     if (addresses.length <= 1) {
-      const single = forward?.forwardType === 1 ? toEditableProxyLine(addresses[0] || remoteAddr) : remoteAddr;
-      copyToClipboard(single);
+      copyToClipboard(toText(addresses[0] || remoteAddr));
       return;
     }
 
-    const formattedList = addresses.map((address, index) => {
-      const val = forward?.forwardType === 1 ? toEditableProxyLine(address) : address;
-      return {
-        id: index,
-        ip: val,
-        address: val,
-        copying: false
-      };
-    });
+    const formattedList = addresses.map((address, index) => ({
+      id: index,
+      ip: address,
+      address: toText(address),
+      copying: false
+    }));
 
     setAddressList(formattedList);
     setAddressModalTitle(`${title} (${addresses.length}个)`);
@@ -595,10 +617,10 @@ export default function DashboardPage() {
   };
 
   const copyToClipboard = async (text: string) => {
-    try {
-      await copyTextToClipboard(text);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
       toast.success(`已复制`);
-    } catch (error) {
+    } else {
       toast.error('复制失败');
     }
   };
@@ -1155,7 +1177,7 @@ export default function DashboardPage() {
                               <div className="flex items-center justify-between gap-2 mb-2">
                                 <h4 className="font-medium text-foreground text-sm truncate">{forward.name}</h4>
                                 {forward.forwardType === 1 && (
-                                  <span className="px-1.5 py-0.5 bg-secondary-100 text-secondary-700 rounded text-[10px] flex-shrink-0">
+                                  <span className="px-1.5 py-0.5 rounded bg-secondary-100 dark:bg-secondary-500/20 text-secondary-700 dark:text-secondary-300 text-[10px] shrink-0">
                                     {getInProtocolLabel(forward.inProtocol)}
                                   </span>
                                 )}
@@ -1163,18 +1185,23 @@ export default function DashboardPage() {
                               <div className="space-y-1">
                                 <code 
                                   className="block px-2 py-1 bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-300 rounded font-mono text-xs truncate cursor-pointer hover:bg-green-200 dark:hover:bg-green-500/30"
-                                  onClick={() => showAddressModal(forward.inIp, forward.inPort, '入口地址', forward)}
-                                  title={formatInAddress(forward.inIp, forward.inPort, forward)}
+                                  onClick={() => showAddressModal(forward.inIp, forward.inPort, forward.forwardType === 1 ? '入口代理地址（已含账号密码）' : '入口地址', forward)}
+                                  title={forward.forwardType === 1 ? `${formatInAddress(forward.inIp, forward.inPort)}（点击复制）` : formatInAddress(forward.inIp, forward.inPort)}
                                 >
-                                  {formatInAddress(forward.inIp, forward.inPort, forward)}
+                                  {formatInAddress(forward.inIp, forward.inPort)}
                                 </code>
                                 <div className="text-center text-default-400 text-xs">↓</div>
                                 <code 
                                   className="block px-2 py-1 bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 rounded font-mono text-xs truncate cursor-pointer hover:bg-blue-200 dark:hover:bg-blue-500/30"
                                   onClick={() => showRemoteAddressModal(forward.remoteAddr, '出口地址', forward)}
-                                  title={formatRemoteAddress(forward.remoteAddr, forward)}
+                                  title={forward.forwardType === 1 ? forward.remoteAddr.split(',').map(formatProxyDisplay).join(', ') : formatRemoteAddress(forward.remoteAddr)}
                                 >
-                                  {formatRemoteAddress(forward.remoteAddr, forward)}
+                                  {forward.forwardType === 1
+                                    ? (() => {
+                                        const list = forward.remoteAddr.split(',').map(s => s.trim()).filter(Boolean);
+                                        return list.length <= 1 ? formatProxyDisplay(list[0] || '') : `${formatProxyDisplay(list[0])} (+${list.length - 1})`;
+                                      })()
+                                    : formatRemoteAddress(forward.remoteAddr)}
                                 </code>
                               </div>
                             </div>
